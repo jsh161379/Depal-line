@@ -106,8 +106,5 @@ public sealed class RunExtras
 public sealed class RunExtra
 {
     public string? RuleVersion { get; set; }
-    public List<RunOrder> Orders { get; } = new();
 }
 
-/// <summary>회차에서 주문으로 나간 건전지 (order_runs 1행)</summary>
-public sealed record RunOrder(string OrderNo, int BatteryCount);

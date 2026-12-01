@@ -74,8 +74,8 @@
 
                 <HeaderedContentControl Header="새 계정" Style="{StaticResource Section}" Margin="0,0,0,10">
                     <StackPanel>
-                        <TextBlock Text="아이디 (영문·숫자, 3자 이상)" Style="{StaticResource Label}"/>
-                        <TextBox Text="{Binding NewId, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,10" Height="28"/>
+                        <TextBlock Text="아이디 (영문·숫자·_, 3~32자)" Style="{StaticResource Label}"/>
+                        <TextBox Text="{Binding NewId, UpdateSourceTrigger=PropertyChanged}" MaxLength="32" Margin="0,4,0,10" Height="28"/>
                         <TextBlock Text="이름" Style="{StaticResource Label}"/>
                         <TextBox Text="{Binding NewName, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,10" Height="28"/>
                         <TextBlock Text="권한" Style="{StaticResource Label}"/>

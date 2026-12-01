@@ -314,9 +314,7 @@ public partial class RecordsViewModel : ObservableObject
                 ("재분류", s => s.Resort),
                 ("배출 실패", s => s.SortFailed),
                 ("A 비율", s => s.ARatio),
-                ("평균 무부하(V)", s => s.AvgVOpen),
-                ("판정 기준", s => s.RuleVersion),
-                ("출고 주문", s => s.OrdersFull));
+                ("판정 기준", s => s.RuleVersion));
         }
         if (path != null) Status = $"저장함: {path}";
     }
@@ -342,13 +340,7 @@ public sealed class RunSummary
         // 배출 실패: 등급은 그대로, 사유에 "배출 실패(ARM2_FAILED)" 같은 문장이 붙는다 (3장 "배출 실패 reason")
         SortFailed = rows.Count(r => r.Reason?.Contains("배출 실패(", StringComparison.Ordinal) == true);
 
-        // 평균 무부하 전압: 정상 측정(A·전압 불량, 이전 회차의 B)만. 접촉 불량(abnormal)은 v_open이 0 근처라 빼야 평균이 맞다
-        var volts = rows.Where(r => r.VOpen != null && r.Grade is DepalAdmin.Core.Grades.A or DepalAdmin.Core.Grades.B or DepalAdmin.Core.Grades.NgVoltage)
-                        .Select(r => r.VOpen!.Value).ToList();
-        AvgVOpen = volts.Count == 0 ? null : Math.Round(volts.Average(), 3);
-
         RuleVersion = extra?.RuleVersion;
-        Orders = extra?.Orders ?? (IReadOnlyList<RunOrder>)Array.Empty<RunOrder>();
     }
 
     public string RunId { get; }
@@ -362,9 +354,7 @@ public sealed class RunSummary
     public int OldGrade { get; }
     public int Resort { get; }
     public int SortFailed { get; }
-    public double? AvgVOpen { get; }
     public string? RuleVersion { get; }
-    public IReadOnlyList<RunOrder> Orders { get; }
 
     public string ARatio => Count == 0 ? "-" : $"{A * 100.0 / Count:0}%";
 
@@ -373,17 +363,6 @@ public sealed class RunSummary
         : "-";
 
     public string RuleText => string.IsNullOrEmpty(RuleVersion) ? "-" : RuleVersion;
-
-    /// <summary>표: 첫 주문 + "외 n건"</summary>
-    public string OrdersText => Orders.Count switch
-    {
-        0 => "-",
-        1 => Orders[0].OrderNo,
-        _ => $"{Orders[0].OrderNo} 외 {Orders.Count - 1}건",
-    };
-
-    /// <summary>마우스를 올리면·CSV: 주문마다 건전지 수까지</summary>
-    public string OrdersFull => Orders.Count == 0 ? "출고 전" : string.Join(", ", Orders.Select(o => $"{o.OrderNo} ({o.BatteryCount}개)"));
 }
 
 /// <summary>상세 패널의 한 묶음 (제목 + 이름·값 줄들 + 외관 불량 목록)</summary>

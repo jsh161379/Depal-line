@@ -158,16 +158,17 @@
                         </DataGrid.Resources>
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="회차" Binding="{Binding RunId}" Width="170"/>
-                            <DataGridTextColumn Header="시작" Binding="{Binding Start, StringFormat='MM-dd HH:mm'}" Width="90"/>
-                            <DataGridTextColumn Header="걸린 시간" Binding="{Binding DurationText}" Width="70" ElementStyle="{StaticResource NumCell}"/>
-                            <DataGridTextColumn Header="개수" Binding="{Binding Count}" Width="45" ElementStyle="{StaticResource NumCell}"/>
-                            <DataGridTextColumn Header="A" Binding="{Binding A}" Width="40" ElementStyle="{StaticResource NumCell}"/>
-                            <DataGridTextColumn Header="외관 불량" Binding="{Binding NgVisual}" Width="65" ElementStyle="{StaticResource NumCell}"/>
-                            <DataGridTextColumn Header="전압 불량" Binding="{Binding NgVoltage}" Width="65" ElementStyle="{StaticResource NumCell}"/>
-                            <DataGridTextColumn Header="이전 등급" Binding="{Binding OldGrade}" Width="65" ElementStyle="{StaticResource NumCell}"
+                            <DataGridTextColumn Header="시작" Binding="{Binding Start, StringFormat='MM-dd HH:mm'}" Width="95"/>
+                            <DataGridTextColumn Header="걸린 시간" Binding="{Binding DurationText}" Width="75" ElementStyle="{StaticResource NumCell}"/>
+                            <DataGridTextColumn Header="개수" Binding="{Binding Count}" Width="50" ElementStyle="{StaticResource NumCell}"/>
+                            <DataGridTextColumn Header="A" Binding="{Binding A}" Width="50" ElementStyle="{StaticResource NumCell}"/>
+                            <DataGridTextColumn Header="외관 불량" Binding="{Binding NgVisual}" Width="75" ElementStyle="{StaticResource NumCell}"/>
+                            <DataGridTextColumn Header="전압 불량" Binding="{Binding NgVoltage}" Width="75" ElementStyle="{StaticResource NumCell}"/>
+                            <DataGridTextColumn Header="재분류" Binding="{Binding Resort}" Width="65" ElementStyle="{StaticResource NumCell}"/>
+                            <DataGridTextColumn Header="이전 등급" Binding="{Binding OldGrade}" Width="75" ElementStyle="{StaticResource NumCell}"
                                                 Visibility="{Binding Data.HasOldGrade, Source={StaticResource Vm}, Converter={StaticResource BoolToVis}}"/>
-                            <DataGridTextColumn Header="재분류" Binding="{Binding Resort}" Width="50" ElementStyle="{StaticResource NumCell}"/>
-                            <DataGridTextColumn Header="배출 실패" Binding="{Binding SortFailed}" Width="65">
+                            <DataGridTextColumn Header="A 비율" Binding="{Binding ARatio}" Width="65" ElementStyle="{StaticResource NumCell}"/>
+                            <DataGridTextColumn Header="배출 실패" Binding="{Binding SortFailed}" Width="75">
                                 <DataGridTextColumn.ElementStyle>
                                     <Style TargetType="TextBlock" BasedOn="{StaticResource NumCell}">
                                         <Style.Triggers>
@@ -180,17 +181,7 @@
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="A 비율" Binding="{Binding ARatio}" Width="55" ElementStyle="{StaticResource NumCell}"/>
-                            <DataGridTextColumn Header="평균 무부하(V)" Binding="{Binding AvgVOpen, StringFormat='0.000', TargetNullValue='-'}" Width="95" ElementStyle="{StaticResource NumCell}"/>
-                            <DataGridTextColumn Header="판정 기준" Binding="{Binding RuleText}" Width="120"/>
-                            <DataGridTextColumn Header="출고 주문" Binding="{Binding OrdersText}" Width="*">
-                                <DataGridTextColumn.ElementStyle>
-                                    <Style TargetType="TextBlock">
-                                        <Setter Property="ToolTip" Value="{Binding OrdersFull}"/>
-                                        <Setter Property="VerticalAlignment" Value="Center"/>
-                                    </Style>
-                                </DataGridTextColumn.ElementStyle>
-                            </DataGridTextColumn>
+                            <DataGridTextColumn Header="판정 기준" Binding="{Binding RuleText}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </DockPanel>

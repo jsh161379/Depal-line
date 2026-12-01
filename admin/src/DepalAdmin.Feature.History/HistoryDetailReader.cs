@@ -43,7 +43,7 @@ SELECT rule_version, voltage_and_resistance_thresholds
 FROM grading_rules
 WHERE rule_id = @id;";
 
-    // 회차별 보기: 그 회차에 쓴 판정 기준 버전, 그 회차 건전지가 나간 주문 (⑪ 안 A: 출고 때 order/run으로 연결)
+    // 회차별 보기: 그 회차에 쓴 판정 기준 버전 (결과의 rule_version, 통신 규약 v1.5 4장)
     private const string RunRulesSql = @"
 SELECT r.source_run_id, GROUP_CONCAT(DISTINCT g.rule_version ORDER BY g.rule_version SEPARATOR ', ')
 FROM runs r
@@ -52,18 +52,12 @@ JOIN grading_rules g ON g.rule_id = c.rule_id
 WHERE r.source_run_id IN ({0})
 GROUP BY r.source_run_id;";
 
-    private const string RunOrdersSql = @"
-SELECT source_run_id, order_no, battery_count
-FROM order_runs
-WHERE source_run_id IN ({0})
-ORDER BY linked_at;";
-
     private readonly AppSettings _settings;
 
     public HistoryDetailReader(AppSettings settings) => _settings = settings;
 
     /// <summary>
-    /// 회차마다 판정 기준 버전과 출고 주문. 키: 회차 번호.
+    /// 회차마다 판정 기준 버전. 키: 회차 번호.
     /// 권한이 없는 표는 건너뛰고 Note에 남긴다 (나머지 칸은 그대로 보이게).
     /// </summary>
     public async Task<RunExtras> LoadRunExtrasAsync(IReadOnlyList<HistoryRow> rows, CancellationToken ct = default)
@@ -82,7 +76,7 @@ ORDER BY linked_at;";
         await using var conn = new MySqlConnection(_settings.MySqlConnection);
         await conn.OpenAsync(ct);
 
-        // 회차 번호는 order_runs에 소문자로 저장된다 (저장 프로그램). 회차 번호 형식이라 소문자로 맞춰 비교
+        // 회차 번호는 소문자로 저장된다 (저장 프로그램). 소문자로 맞춰 비교
         var names = string.Join(", ", runIds.Select((_, i) => $"@r{i}"));
         void AddIds(MySqlCommand cmd)
         {
@@ -101,53 +95,17 @@ ORDER BY linked_at;";
         {
             result.Notes.Add("판정 기준은 ui_reader에 grading_rules 읽기 권한이 있어야 보입니다.");
         }
-
-        try
-        {
-            await using var cmd = new MySqlCommand(string.Format(RunOrdersSql, names), conn);
-            AddIds(cmd);
-            await using var rd = await cmd.ExecuteReaderAsync(ct);
-            while (await rd.ReadAsync(ct))
-                if (Text(rd, 0) is { } id && Text(rd, 1) is { } no)
-                    result.Get(id).Orders.Add(new RunOrder(no, (int)(Long(rd, 2) ?? 0)));
-        }
-        catch (MySqlException ex) when (ex.ErrorCode == MySqlErrorCode.TableAccessDenied)
-        {
-            result.Notes.Add("출고 주문은 ui_reader에 order_runs 읽기 권한이 있어야 보입니다.");
-        }
         return result;
     }
 
     /// <summary>가짜 모드에서 보여 줄 판정 기준 버전 (현재 기준, B 없음)</summary>
     private const string FakeRuleVersion = "temp-2026-11-25-no-b";
 
-    /// <summary>가짜: 기준은 가짜 이력과 같은 temp-2026-11-25-no-b, 오늘 회차는 아직 출고 전, 지난 회차는 A를 주문 1~2건으로 출고</summary>
+    /// <summary>가짜: 기준은 가짜 이력과 같은 temp-2026-11-25-no-b</summary>
     private static void FakeRunExtras(IReadOnlyList<HistoryRow> rows, RunExtras result)
     {
         foreach (var g in rows.GroupBy(r => r.RunId))
-        {
-            var extra = result.Get(g.Key);
-            extra.RuleVersion = FakeRuleVersion;
-            var a = g.Count(r => r.Grade == Grades.A);
-            var day = g.Min(r => r.FinishedAt) ?? DateTime.Today;
-            if (a == 0 || day.Date >= DateTime.Today) continue;
-
-            var seed = 17;
-            foreach (var ch in g.Key) seed = seed * 31 + ch;
-            var rnd = new Random(seed);
-            const string chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-            string No() => $"BR-{day.AddDays(1):yyyyMMdd}-" + new string(Enumerable.Range(0, 4).Select(_ => chars[rnd.Next(chars.Length)]).ToArray());
-            if (a >= 2 && rnd.NextDouble() < 0.3)
-            {
-                var first = a / 2;
-                extra.Orders.Add(new RunOrder(No(), first));
-                extra.Orders.Add(new RunOrder(No(), a - first));
-            }
-            else
-            {
-                extra.Orders.Add(new RunOrder(No(), a));
-            }
-        }
+            result.Get(g.Key).RuleVersion = FakeRuleVersion;
     }
 
     public async Task<BatteryDetail> LoadAsync(HistoryRow row, CancellationToken ct = default)
