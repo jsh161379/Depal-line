@@ -49,8 +49,9 @@ public sealed class BatteryDetail
     // ── 판정 기준 (grading_rules) ──
     public string? RuleVersion { get; set; }
     public RuleGrade? RuleA { get; set; }
+    /// <summary>11/25 이전 기준에만 있음 (B 등급 폐지). 현재 기준이면 null</summary>
     public RuleGrade? RuleB { get; set; }
-    /// <summary>"v_open_first" = 무부하 전압 먼저 (메시지_형식 3장 판정 순서 5~8)</summary>
+    /// <summary>"v_open_first" = 무부하 전압 먼저 (통신 규약 v1.5 4장 판정 순서 5~7)</summary>
     public string? RuleOrder { get; set; }
     /// <summary>기준값을 못 읽었을 때 안내</summary>
     public string? RuleNote { get; set; }
@@ -84,3 +85,26 @@ public sealed record DefectItem(string Type, double? Confidence, string? Camera)
 
     public string ConfidenceText => Confidence is double c ? $"{c * 100:0.0}%" : "-";
 }
+
+/// <summary>회차별 보기의 DB 추가 정보 (판정 기준 버전, 출고 주문). 키: 회차 번호 (대소문자 무시)</summary>
+public sealed class RunExtras
+{
+    private readonly Dictionary<string, RunExtra> _byRun = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>권한이 없어서 못 읽은 칸 안내</summary>
+    public List<string> Notes { get; } = new();
+
+    public RunExtra Get(string runId)
+    {
+        if (!_byRun.TryGetValue(runId, out var extra)) _byRun[runId] = extra = new RunExtra();
+        return extra;
+    }
+
+    public RunExtra? Find(string runId) => _byRun.TryGetValue(runId, out var extra) ? extra : null;
+}
+
+public sealed class RunExtra
+{
+    public string? RuleVersion { get; set; }
+}
+

@@ -20,6 +20,12 @@ public sealed class JsonUserStore
     public const string DefaultAdminPassword = "admin1234";
     public const int MinPasswordLength = 6;
 
+    /// <summary>
+    /// 아이디 최대 길이. 라인 명령 ui/cmd의 by(로그인 아이디, 통신 규약 v1.5.5 5장)를
+    /// 라인 컨트롤러가 32자까지만 기록하므로 그보다 길게 만들지 않는다.
+    /// </summary>
+    public const int MaxIdLength = 32;
+
     private static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
@@ -51,8 +57,8 @@ public sealed class JsonUserStore
     public UserAccount Add(string id, string name, Role role, string password, bool mustChangePassword)
     {
         id = id.Trim();
-        if (id.Length < 3 || !id.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
-            throw new InvalidOperationException("아이디는 영문·숫자·_ 로 3자 이상이어야 합니다.");
+        if (id.Length < 3 || id.Length > MaxIdLength || !id.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+            throw new InvalidOperationException($"아이디는 영문·숫자·_ 로 3~{MaxIdLength}자여야 합니다.");
         if (Find(id) != null)
             throw new InvalidOperationException($"'{id}' 아이디가 이미 있습니다.");
         if (string.IsNullOrWhiteSpace(name))

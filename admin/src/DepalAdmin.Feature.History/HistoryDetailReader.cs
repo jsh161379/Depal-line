@@ -43,9 +43,70 @@ SELECT rule_version, voltage_and_resistance_thresholds
 FROM grading_rules
 WHERE rule_id = @id;";
 
+    // 회차별 보기: 그 회차에 쓴 판정 기준 버전 (결과의 rule_version, 통신 규약 v1.5 4장)
+    private const string RunRulesSql = @"
+SELECT r.source_run_id, GROUP_CONCAT(DISTINCT g.rule_version ORDER BY g.rule_version SEPARATOR ', ')
+FROM runs r
+JOIN battery_cycles c ON c.run_id = r.run_id
+JOIN grading_rules g ON g.rule_id = c.rule_id
+WHERE r.source_run_id IN ({0})
+GROUP BY r.source_run_id;";
+
     private readonly AppSettings _settings;
 
     public HistoryDetailReader(AppSettings settings) => _settings = settings;
+
+    /// <summary>
+    /// 회차마다 판정 기준 버전. 키: 회차 번호.
+    /// 권한이 없는 표는 건너뛰고 Note에 남긴다 (나머지 칸은 그대로 보이게).
+    /// </summary>
+    public async Task<RunExtras> LoadRunExtrasAsync(IReadOnlyList<HistoryRow> rows, CancellationToken ct = default)
+    {
+        var result = new RunExtras();
+        var runIds = rows.Select(r => r.RunId).Where(id => !string.IsNullOrEmpty(id)).Distinct().ToList();
+        if (runIds.Count == 0) return result;
+
+        if (_settings.UseFakeDb)
+        {
+            await Task.Delay(80, ct);
+            FakeRunExtras(rows, result);
+            return result;
+        }
+
+        await using var conn = new MySqlConnection(_settings.MySqlConnection);
+        await conn.OpenAsync(ct);
+
+        // 회차 번호는 소문자로 저장된다 (저장 프로그램). 소문자로 맞춰 비교
+        var names = string.Join(", ", runIds.Select((_, i) => $"@r{i}"));
+        void AddIds(MySqlCommand cmd)
+        {
+            for (var i = 0; i < runIds.Count; i++) cmd.Parameters.AddWithValue($"@r{i}", runIds[i].ToLowerInvariant());
+        }
+
+        try
+        {
+            await using var cmd = new MySqlCommand(string.Format(RunRulesSql, names), conn);
+            AddIds(cmd);
+            await using var rd = await cmd.ExecuteReaderAsync(ct);
+            while (await rd.ReadAsync(ct))
+                if (Text(rd, 0) is { } id) result.Get(id).RuleVersion = Text(rd, 1);
+        }
+        catch (MySqlException ex) when (ex.ErrorCode == MySqlErrorCode.TableAccessDenied)
+        {
+            result.Notes.Add("판정 기준은 ui_reader에 grading_rules 읽기 권한이 있어야 보입니다.");
+        }
+        return result;
+    }
+
+    /// <summary>가짜 모드에서 보여 줄 판정 기준 버전 (현재 기준, B 없음)</summary>
+    private const string FakeRuleVersion = "temp-2026-11-25-no-b";
+
+    /// <summary>가짜: 기준은 가짜 이력과 같은 temp-2026-11-25-no-b</summary>
+    private static void FakeRunExtras(IReadOnlyList<HistoryRow> rows, RunExtras result)
+    {
+        foreach (var g in rows.GroupBy(r => r.RunId))
+            result.Get(g.Key).RuleVersion = FakeRuleVersion;
+    }
 
     public async Task<BatteryDetail> LoadAsync(HistoryRow row, CancellationToken ct = default)
     {
@@ -125,7 +186,10 @@ WHERE rule_id = @id;";
         return d;
     }
 
-    /// <summary>server/rules thresholds JSON: {"A":{"v_open_min":1.5,"r_int_max":1.2},"B":{…},"order":"v_open_first"}</summary>
+    /// <summary>
+    /// server/rules thresholds JSON: {"A":{"v_open_min":1.5,"r_int_max":1.2},"order":"v_open_first"}.
+    /// 11/25 이전 기준(temp-2026-11-10 등)에는 "B"도 들어 있어 이력 설명용으로 같이 읽는다.
+    /// </summary>
     private static void ReadThresholds(BatteryDetail d, string? json)
     {
         if (string.IsNullOrWhiteSpace(json))
@@ -176,7 +240,8 @@ WHERE rule_id = @id;";
 
     /// <summary>
     /// 표의 등급·사유·전압에 맞춰 메시지_형식 3장 "경우별 값"대로 만든다. 같은 건전지는 항상 같은 값.
-    /// 가짜 이력(FakeHistoryRepository)의 판정 기준(A 0.9Ω·B 1.5Ω)에 맞춰 temp-2026-11-10 기준을 보여 준다.
+    /// 가짜 이력(FakeHistoryRepository)의 판정 기준(A: 무부하 ≥ 1.50V·내부저항 ≤ 1.2Ω, B 없음)에 맞춰
+    /// 현재 기준 temp-2026-11-25-no-b를 보여 준다 (통신 규약 v1.5 4장).
     /// </summary>
     private static BatteryDetail FakeDetail(HistoryRow row)
     {
@@ -188,9 +253,8 @@ WHERE rule_id = @id;";
 
         d.ModelVersion = "yolo11n-side-v2";
         d.InspectedAt = row.StartedAt?.AddSeconds(6);
-        d.RuleVersion = "temp-2026-11-10";
-        d.RuleA = new RuleGrade(1.50, 0.9);
-        d.RuleB = new RuleGrade(1.30, 1.5);
+        d.RuleVersion = FakeRuleVersion;
+        d.RuleA = new RuleGrade(1.50, 1.2);
         d.RuleOrder = "v_open_first";
 
         // 외관
