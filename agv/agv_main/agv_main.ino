@@ -93,6 +93,10 @@ int revTrim = 0;
 constexpr unsigned long REV_TEST_MS = 3000;
 constexpr unsigned long REV_MAX_MS = 15000;
 constexpr unsigned long REV_MIN_MS = 2000;
+// D 하역 직후 후진: 선 보정을 바로 쓰면 비스듬히 빠지며 지게가 팔레트에 걸림(현장 확인)
+// → 처음 이 시간은 보정 없이 똑바로 후진해 팔레트에서 빠진 뒤 선 보정 후진 (속도 50 ≈ 10.8cm/s 추정 → 1500ms ≈ 16cm)
+unsigned long revStraightMs = 1500;
+bool revLineStarted = false;
 
 constexpr unsigned long SPIN_MIN_MS = 480;
 // 180도 출발 회전(H·N): 정상은 3.7~4.2초에 선을 잡음. 후진이 선을 넘어가 끝나면
@@ -703,6 +707,7 @@ void startStep() {
       drv = D_REV_BLIND;
       featureSeen = 0;
       revBlindDone = false;
+      revLineStarted = false;
       break;
 
     case S_REV_DN:
@@ -1267,6 +1272,10 @@ void control() {
     }
 
     case D_REV_BLIND: {
+      if (now - drvAt < revStraightMs) {
+        drive(-(REV_SPEED + revTrim), -(REV_SPEED - revTrim));
+        return;
+      }
       bool cornerHere = REV_STOP_AT_CORNER &&
                         now - drvAt >= REV_MIN_MS && blackCount >= CORNER_MIN_BLACK;
       featureSeen = cornerHere ? featureSeen + 1 : 0;
@@ -1284,6 +1293,11 @@ void control() {
         // 센서가 뒤따라오는 쪽이라 선 반대 방향으로 약하게 틀고(트레일러처럼),
         // 변화량으로 흔들림을 줄인다. 약하게만 써서 시간 후진을 살짝 바로잡는 정도
         static float prevE = 0.0f;
+        if (!revLineStarted) {
+          revLineStarted = true;
+          prevE = error;
+          Serial.printf("  똑바로 후진 %lums 끝 → 선 보정 후진\n", revStraightMs);
+        }
         float dE = error - prevE;
         prevE = error;
         float u = -(REV_LINE_KP * error + REV_LINE_KD * dE);
@@ -1629,6 +1643,12 @@ void handleLine(String line, bool fromBT) {
     return;
   }
 
+  if (line.startsWith("rstr ")) {
+    revStraightMs = constrain(static_cast<int>(line.substring(5).toInt()), 0, 4000);
+    Serial.printf("D 하역 뒤 똑바로 후진 = %lums\n", revStraightMs);
+    return;
+  }
+
   if (line.startsWith("fwd ")) {
     revFwdMs = constrain(static_cast<int>(line.substring(4).toInt()), 0, 1500);
     Serial.printf("코너 감지 후 전진 시간 = %lums\n", revFwdMs);
@@ -1694,7 +1714,7 @@ void handleLine(String line, bool fromBT) {
   }
 
   Serial.println(
-    "명령: go / return / all / estop / reset / sethome / d / x / c / spin / rt / tt / trim N / fwd N / nfwd N / nharm N"
+    "명령: go / return / all / estop / reset / sethome / d / x / c / spin / rt / tt / trim N / fwd N / rstr N / nfwd N / nharm N"
   );
 }
 
