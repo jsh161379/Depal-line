@@ -35,12 +35,19 @@ public partial class RecordsViewModel : ObservableObject
     [ObservableProperty] private string _runFilter = "";
     [ObservableProperty] private string _status = "날짜를 고르고 [조회]를 누르세요.";
     [ObservableProperty] private int _tabIndex;
+    /// <summary>
+    /// 지금은 쓰지 않는 이전 등급(B: 11/25 폐지, NG: 11/10 이전)이 있는 기간이면 회차별에 "이전 등급" 칸을 보여 준다.
+    /// 현재 등급은 A·외관 불량·전압 불량·재분류 4가지 (통신 규약 v1.5 4장)
+    /// </summary>
+    [ObservableProperty] private bool _hasOldGrade;
+    [ObservableProperty] private string _runNote = "";
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ExportCommand))]
     private bool _canExport;
 
     private List<HistoryRow> _loaded = new();
+    private RunExtras _runExtras = new();
 
     // ── 상세 패널 ──
     public ObservableCollection<DetailSection> DetailSections { get; } = new();
@@ -81,11 +88,28 @@ public partial class RecordsViewModel : ObservableObject
         try
         {
             _loaded = (await _repo.GetResultsAsync(From.Date, To.Date.AddDays(1), Grade == All ? null : Grade)).ToList();
+            _runExtras = await LoadRunExtrasAsync(_loaded);
             Fill();
         }
         catch (Exception ex)
         {
             Status = $"조회하지 못했습니다: {ex.Message}  (settings.json의 MySQL 접속 정보를 확인하세요)";
+        }
+    }
+
+    /// <summary>판정 기준·출고 주문. 못 읽어도 나머지 칸은 보이게 빈 값으로</summary>
+    private async Task<RunExtras> LoadRunExtrasAsync(IReadOnlyList<HistoryRow> rows)
+    {
+        try
+        {
+            var extras = await _detailReader.LoadRunExtrasAsync(rows);
+            RunNote = string.Join("  ", extras.Notes);
+            return extras;
+        }
+        catch (Exception ex)
+        {
+            RunNote = $"판정 기준·출고 주문을 읽지 못했습니다: {ex.Message}";
+            return new RunExtras();
         }
     }
 
@@ -100,12 +124,13 @@ public partial class RecordsViewModel : ObservableObject
 
         Runs.Clear();
         foreach (var run in rows.GroupBy(r => r.RunId)
-                                .Select(g => new RunSummary(g.Key, g.ToList()))
+                                .Select(g => new RunSummary(g.Key, g.ToList(), _runExtras.Find(g.Key)))
                                 .OrderByDescending(s => s.Start))
         {
             Runs.Add(run);
         }
 
+        HasOldGrade = Runs.Any(r => r.OldGrade > 0);
         Status = $"건전지 {Rows.Count}개, 회차 {Runs.Count}개";
     }
 
@@ -203,7 +228,7 @@ public partial class RecordsViewModel : ObservableObject
         var rule = new DetailSection("판정 기준");
         rule.Add("기준 버전", d.RuleVersion ?? "-");
         if (d.RuleA is { } ra) rule.Add("A", $"무부하 ≥ {ra.VOpenMin:0.00} V, 내부저항 ≤ {ra.RIntMax:0.0##} Ω");
-        if (d.RuleB is { } rb) rule.Add("B", $"무부하 ≥ {rb.VOpenMin:0.00} V, 내부저항 ≤ {rb.RIntMax:0.0##} Ω");
+        if (d.RuleB is { } rb) rule.Add("B (이전 기준)", $"무부하 ≥ {rb.VOpenMin:0.00} V, 내부저항 ≤ {rb.RIntMax:0.0##} Ω");
         if (d.RuleOrder == "v_open_first") rule.Add("판정 순서", "무부하 전압 먼저 → 내부저항");
         if (Basis(d) is { } basis) rule.Add("이 건전지", basis, strong: true);
         rule.Note = d.RuleNote;
@@ -223,18 +248,28 @@ public partial class RecordsViewModel : ObservableObject
     }
 
     /// <summary>
-    /// 메시지_형식 3장 판정 순서 5~8 (무부하 전압 먼저)로 이 건전지가 왜 그 등급인지 한 줄로.
-    /// 측정값과 기준값이 다 있을 때만.
+    /// 통신 규약 v1.5 4장 판정 순서 5~7 (무부하 전압 먼저)로 이 건전지가 왜 그 등급인지 한 줄로.
+    /// 측정값과 기준값이 다 있을 때만. 기준에 B가 들어 있으면 11/25 이전 회차라 그때 순서(B 포함)로 설명한다.
     /// </summary>
     private static string? Basis(BatteryDetail d)
     {
-        if (d.VOpen is not double v || d.RInt is not double r || d.RuleA is not { } a || d.RuleB is not { } b) return null;
+        if (d.VOpen is not double v || d.RInt is not double r || d.RuleA is not { } a) return null;
+        if (d.RuleB is { } b) return OldBasis(v, r, a, b);
+
+        if (v < a.VOpenMin) return $"무부하 {v:0.000} V < {a.VOpenMin:0.00} V → 전압 낮음";
+        if (r <= a.RIntMax) return $"무부하 {v:0.000} V ≥ {a.VOpenMin:0.00} V, 내부저항 {r:0.000} Ω ≤ {a.RIntMax:0.0##} Ω → A";
+        return $"무부하 {v:0.000} V ≥ {a.VOpenMin:0.00} V, 내부저항 {r:0.000} Ω > {a.RIntMax:0.0##} Ω → 내부저항 큼";
+    }
+
+    /// <summary>B 등급이 있던 기준 (11/25 이전 rule_version)</summary>
+    private static string OldBasis(double v, double r, RuleGrade a, RuleGrade b)
+    {
         if (v < b.VOpenMin) return $"무부하 {v:0.000} V < {b.VOpenMin:0.00} V → 전압 낮음";
         if (v >= a.VOpenMin && r <= a.RIntMax) return $"무부하 {v:0.000} V ≥ {a.VOpenMin:0.00} V, 내부저항 {r:0.000} Ω ≤ {a.RIntMax:0.0##} Ω → A";
         if (r <= b.RIntMax)
         {
             var why = v < a.VOpenMin ? $"무부하 {v:0.000} V < {a.VOpenMin:0.00} V" : $"내부저항 {r:0.000} Ω > {a.RIntMax:0.0##} Ω";
-            return $"A 미달 ({why}), 내부저항 ≤ {b.RIntMax:0.0##} Ω → B";
+            return $"A 미달 ({why}), 내부저항 ≤ {b.RIntMax:0.0##} Ω → B (이전 등급)";
         }
         return $"내부저항 {r:0.000} Ω > {b.RIntMax:0.0##} Ω → 내부저항 큼";
     }
@@ -273,25 +308,47 @@ public partial class RecordsViewModel : ObservableObject
                 ("걸린 시간", s => s.DurationText),
                 ("개수", s => s.Count),
                 ("A", s => s.A),
-                ("불량", s => s.Ng),
+                ("외관 불량", s => s.NgVisual),
+                ("전압 불량", s => s.NgVoltage),
+                ("이전 등급(B·NG)", s => s.OldGrade),
                 ("재분류", s => s.Resort),
-                ("A 비율", s => s.ARatio));
+                ("배출 실패", s => s.SortFailed),
+                ("A 비율", s => s.ARatio),
+                ("평균 무부하(V)", s => s.AvgVOpen),
+                ("판정 기준", s => s.RuleVersion),
+                ("출고 주문", s => s.OrdersFull));
         }
         if (path != null) Status = $"저장함: {path}";
     }
 }
 
+/// <summary>
+/// 회차(팔레트 한 판) 1줄. 등급 이름·배출 실패 세는 법은 메시지_형식 v1.4.5 3장 그대로.
+/// </summary>
 public sealed class RunSummary
 {
-    public RunSummary(string runId, IReadOnlyList<HistoryRow> rows)
+    public RunSummary(string runId, IReadOnlyList<HistoryRow> rows, RunExtra? extra = null)
     {
         RunId = runId;
         Start = rows.Min(r => r.StartedAt ?? r.FinishedAt);
         End = rows.Max(r => r.FinishedAt);
         Count = rows.Count;
-        A = rows.Count(r => r.Grade == "A");
-        Ng = rows.Count(r => DepalAdmin.Core.Grades.IsNg(r.Grade));
-        Resort = rows.Count(r => r.Grade == "RESORT");
+        A = rows.Count(r => r.Grade == DepalAdmin.Core.Grades.A);
+        NgVisual = rows.Count(r => r.Grade == DepalAdmin.Core.Grades.NgVisual);
+        NgVoltage = rows.Count(r => r.Grade == DepalAdmin.Core.Grades.NgVoltage);
+        // 이전 등급: B(11/25 폐지)와 NG(11/10 이전). 현재 등급 4가지에 넣지 않고 따로 센다
+        OldGrade = rows.Count(r => r.Grade is DepalAdmin.Core.Grades.B or DepalAdmin.Core.Grades.Ng);
+        Resort = rows.Count(r => r.Grade == DepalAdmin.Core.Grades.Resort);
+        // 배출 실패: 등급은 그대로, 사유에 "배출 실패(ARM2_FAILED)" 같은 문장이 붙는다 (3장 "배출 실패 reason")
+        SortFailed = rows.Count(r => r.Reason?.Contains("배출 실패(", StringComparison.Ordinal) == true);
+
+        // 평균 무부하 전압: 정상 측정(A·전압 불량, 이전 회차의 B)만. 접촉 불량(abnormal)은 v_open이 0 근처라 빼야 평균이 맞다
+        var volts = rows.Where(r => r.VOpen != null && r.Grade is DepalAdmin.Core.Grades.A or DepalAdmin.Core.Grades.B or DepalAdmin.Core.Grades.NgVoltage)
+                        .Select(r => r.VOpen!.Value).ToList();
+        AvgVOpen = volts.Count == 0 ? null : Math.Round(volts.Average(), 3);
+
+        RuleVersion = extra?.RuleVersion;
+        Orders = extra?.Orders ?? (IReadOnlyList<RunOrder>)Array.Empty<RunOrder>();
     }
 
     public string RunId { get; }
@@ -299,12 +356,34 @@ public sealed class RunSummary
     public DateTime? End { get; }
     public int Count { get; }
     public int A { get; }
-    public int Ng { get; }
+    public int NgVisual { get; }
+    public int NgVoltage { get; }
+    /// <summary>이전 등급 개수 (B·NG)</summary>
+    public int OldGrade { get; }
     public int Resort { get; }
+    public int SortFailed { get; }
+    public double? AvgVOpen { get; }
+    public string? RuleVersion { get; }
+    public IReadOnlyList<RunOrder> Orders { get; }
 
     public string ARatio => Count == 0 ? "-" : $"{A * 100.0 / Count:0}%";
 
-    public string DurationText => Start is DateTime s && End is DateTime e ? (e - s).ToString(@"mm\:ss") : "-";
+    public string DurationText => Start is DateTime s && End is DateTime e
+        ? (e - s).TotalHours >= 1 ? (e - s).ToString(@"h\:mm\:ss") : (e - s).ToString(@"mm\:ss")
+        : "-";
+
+    public string RuleText => string.IsNullOrEmpty(RuleVersion) ? "-" : RuleVersion;
+
+    /// <summary>표: 첫 주문 + "외 n건"</summary>
+    public string OrdersText => Orders.Count switch
+    {
+        0 => "-",
+        1 => Orders[0].OrderNo,
+        _ => $"{Orders[0].OrderNo} 외 {Orders.Count - 1}건",
+    };
+
+    /// <summary>마우스를 올리면·CSV: 주문마다 건전지 수까지</summary>
+    public string OrdersFull => Orders.Count == 0 ? "출고 전" : string.Join(", ", Orders.Select(o => $"{o.OrderNo} ({o.BatteryCount}개)"));
 }
 
 /// <summary>상세 패널의 한 묶음 (제목 + 이름·값 줄들 + 외관 불량 목록)</summary>
