@@ -4,6 +4,7 @@ H: 출발·복귀, D: 채운 팔레트 하역(위 오른쪽), N: 새 팔레트(�
 시작: H 정지 띠 위에 센서 줄을 맞추고 sethome → go → return
 
 명령: sethome / go / return / all(go 후 바로 return) / estop / reset / d(센서 출력) / x(지게 올림) / c(지게 내림) / spin
+초음파(HC-SR04, Trig 32 / Echo 33): us(거리 출력) / usd N(멈출 거리 cm) / usw N(비면 출발까지 초) / uson / usoff
 */
 
 #include <Arduino.h>
@@ -163,6 +164,24 @@ const int ROUTE_DN[] = {
 const int ROUTE_NH[] = {
   TURN_RIGHT
 };
+
+// 초음파 장애물 정지: 앞으로 가는 중(선 추종·직진)에만 본다. 회전·후진 중에는 안 봄
+// N 직전(D→N 갈림길 뒤)은 새 팔레트로 들어가야 하므로 안 봄
+constexpr int US_TRIG_PIN = 32;
+constexpr int US_ECHO_PIN = 33;
+constexpr unsigned long US_READ_MS = 60;
+constexpr unsigned long US_ECHO_TIMEOUT_US = 6000;   // 약 1m까지만 기다림 (라인 제어가 밀리지 않게)
+constexpr int US_CONFIRM = 2;                        // 연속 이만큼 가까우면 정지
+// 다시 출발: 멈춘 뒤 usStopCm 안에 아무것도 없는 상태가 usClearMs 동안 이어지면 출발
+// (v92는 멈춘 거리 + 5cm 밖이어야 출발해서, 10~20cm에 뭔가 있으면 계속 멈춰 있었음)
+// 한 번 튀는 값으로 기다림이 처음부터 다시 시작되지 않게, 연속 2번 가까울 때만 다시 셈
+float usStopCm = 10.0f;
+unsigned long usClearMs = 10000;
+bool usEnabled = true;
+bool usPrint = false;
+bool obstacleHold = false;
+unsigned long obstacleAt = 0;
+float lastUsCm = -1.0f;
 
 const char* BT_NAME = "AGV-01";
 constexpr unsigned long HB_MS = 1000;
@@ -618,6 +637,7 @@ void startLeg(int which) {
 }
 
 void stopAll() {
+  obstacleHold = false;
   drv = D_IDLE;
   plan = nullptr;
   drive(0, 0);
@@ -970,6 +990,11 @@ void control() {
       false,
       rotationIsSpin ? "spin_lost" : "turn_lost"
     );
+    return;
+  }
+
+  if (obstacleHold) {
+    drive(0, 0);
     return;
   }
 
@@ -1584,6 +1609,107 @@ void control() {
   }
 }
 
+float readUsCm() {
+  digitalWrite(US_TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(US_TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(US_TRIG_PIN, LOW);
+  unsigned long us = pulseIn(US_ECHO_PIN, HIGH, US_ECHO_TIMEOUT_US);
+  return us == 0 ? -1.0f : us / 58.0f;
+}
+
+bool movingForward() {
+  if (plan == nullptr) return false;
+  if (route == ROUTE_DN && routeIdx >= routeCount) return false;
+  switch (drv) {
+    case D_CLEAR:
+    case D_FOLLOW:
+    case D_CROSS:
+      return true;
+    case D_ADVANCE:
+      return (route != ROUTE_NH || nhAdvPhase >= 2) &&
+             (route != ROUTE_NH || juncFwdNhMs > 0);
+    default:
+      return false;
+  }
+}
+
+void releaseObstacle() {
+  // 멈춰 있던 시간만큼 시간 기준값을 뒤로 밀어, 다시 출발했을 때 시간 초과로 실패하지 않게 함
+  unsigned long held = millis() - obstacleAt;
+  drvAt += held;
+  segmentAt += held;
+  rotationAt += held;
+  researchAt += held;
+  nhOffCenterAt += held;
+  nhAdvAt += held;
+  if (lostAt != 0) lostAt += held;
+  obstacleHold = false;
+  Serial.printf("장애물 치워짐 → 다시 출발 (%.1f초 멈춤)\n", held / 1000.0f);
+}
+
+void updateObstacle() {
+  static unsigned long readAt = 0;
+  static int nearCount = 0;
+  static int farCount = 0;
+  unsigned long now = millis();
+  if (now - readAt < US_READ_MS) return;
+  readAt = now;
+
+  float cm = readUsCm();
+  lastUsCm = cm;
+  if (usPrint) {
+    static unsigned long printedAt = 0;
+    if (now - printedAt >= 300) {
+      printedAt = now;
+      if (cm < 0) Serial.println("초음파: 범위 밖");
+      else Serial.printf("초음파: %.1f cm%s\n", cm, obstacleHold ? " (장애물 정지 중)" : "");
+    }
+  }
+
+  bool nearRaw = cm > 0 && cm <= usStopCm;
+  static unsigned long clearSince = 0;
+
+  if (!obstacleHold) {
+    bool nearNow = usEnabled && movingForward() && nearRaw;
+    nearCount = nearNow ? nearCount + 1 : 0;
+    if (nearCount >= US_CONFIRM) {
+      nearCount = 0;
+      farCount = 0;
+      obstacleHold = true;
+      obstacleAt = now;
+      clearSince = 0;
+      drive(0, 0);
+      Serial.printf("앞 %.1fcm 장애물 → 정지 (%.0fcm 안이 %lu초 비면 다시 출발)\n",
+                    cm, usStopCm, usClearMs / 1000);
+      if (BT.hasClient()) BT.println("{\"t\":\"obstacle\",\"on\":1}");
+    }
+    return;
+  }
+
+  if (!usEnabled) {
+    releaseObstacle();
+    if (BT.hasClient()) BT.println("{\"t\":\"obstacle\",\"on\":0}");
+    return;
+  }
+  farCount = nearRaw ? 0 : farCount + 1;
+  nearCount = nearRaw ? nearCount + 1 : 0;
+  if (nearCount >= US_CONFIRM) {
+    if (clearSince != 0) Serial.println("  다시 가까이 있음 → 기다림 처음부터");
+    clearSince = 0;
+  } else if (!nearRaw && clearSince == 0) {
+    clearSince = now;
+  }
+  if (clearSince != 0 && now - clearSince >= usClearMs) {
+    farCount = 0;
+    nearCount = 0;
+    clearSince = 0;
+    releaseObstacle();
+    if (BT.hasClient()) BT.println("{\"t\":\"obstacle\",\"on\":0}");
+  }
+}
+
 String getStr(const String& j, const char* key) {
   String k = String("\"") + key + "\":\"";
   int p = j.indexOf(k);
@@ -1627,6 +1753,30 @@ void handleLine(String line, bool fromBT) {
     Serial.println(
       debugPrint ? "센서 출력 켬" : "센서 출력 끔"
     );
+    return;
+  }
+
+  if (line == "us") {
+    usPrint = !usPrint;
+    Serial.println(usPrint ? "초음파 거리 출력 켬" : "초음파 거리 출력 끔");
+    return;
+  }
+
+  if (line.startsWith("usd ")) {
+    usStopCm = constrain(line.substring(4).toFloat(), 5.0f, 100.0f);
+    Serial.printf("장애물 멈출 거리 = %.1f cm\n", usStopCm);
+    return;
+  }
+
+  if (line.startsWith("usw ")) {
+    usClearMs = (unsigned long)(constrain(line.substring(4).toFloat(), 0.5f, 60.0f) * 1000);
+    Serial.printf("장애물이 사라진 뒤 다시 출발까지 = %.1f초\n", usClearMs / 1000.0f);
+    return;
+  }
+
+  if (line == "uson" || line == "usoff") {
+    usEnabled = (line == "uson");
+    Serial.println(usEnabled ? "장애물 정지 켬" : "장애물 정지 끔");
     return;
   }
 
@@ -1714,7 +1864,7 @@ void handleLine(String line, bool fromBT) {
   }
 
   Serial.println(
-    "명령: go / return / all / estop / reset / sethome / d / x / c / spin / rt / tt / trim N / fwd N / rstr N / nfwd N / nharm N"
+    "명령: go / return / all / estop / reset / sethome / d / x / c / spin / rt / tt / trim N / fwd N / rstr N / nfwd N / nharm N / us / usd N / usw N / uson / usoff"
   );
 }
 
@@ -1740,6 +1890,10 @@ void setup() {
   }
 
   drive(0, 0);
+
+  pinMode(US_TRIG_PIN, OUTPUT);
+  digitalWrite(US_TRIG_PIN, LOW);
+  pinMode(US_ECHO_PIN, INPUT);
 
   forkServo.setPeriodHertz(50);
   forkServo.attach(FORK_PIN, 500, 2400);
@@ -1776,6 +1930,8 @@ void loop() {
     lastControlAt = now;
     control();
   }
+
+  updateObstacle();
 
   if (now - lastHb >= HB_MS) {
     lastHb = now;
