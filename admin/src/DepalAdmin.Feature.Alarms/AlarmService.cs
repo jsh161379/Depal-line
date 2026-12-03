@@ -9,7 +9,8 @@ namespace DepalAdmin.Feature.Alarms;
 
 /// <summary>
 /// WARN·ERROR 이벤트와 브로커 끊김을 알람으로 만든다.
-///   - 같은 장치·같은 내용이 MergeWindow 안에 또 오면 새 줄 대신 횟수만 올린다 (알람 홍수 방지)
+///   - 같은 장치·같은 등급·같은 내용이 MergeWindow 안에 또 오면 횟수만 올린다
+///   - 주의와 고장은 별도 줄로 남겨 고장 알람이 주의에 묻히지 않게 한다
 ///   - 확인(Ack)은 작업자 이상만, 누가 언제 확인했는지 남긴다
 ///   - 고장(ERROR)이면 소리 (설정에서 끌 수 있음)
 /// </summary>
@@ -61,7 +62,8 @@ public sealed class AlarmService : IAlarmService
     {
         var now = DateTime.Now;
         var same = Alarms.FirstOrDefault(a =>
-            !a.Acked && a.Device == device && a.Message == message && now - a.LastAt < MergeWindow);
+            !a.Acked && a.Device == device && a.Level == level && a.Message == message
+            && now - a.LastAt < MergeWindow);
 
         if (same != null)
         {
