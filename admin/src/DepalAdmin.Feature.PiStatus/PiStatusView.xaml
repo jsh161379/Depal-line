@@ -9,11 +9,17 @@
              d:DesignWidth="320" d:DesignHeight="360">
     <!-- 바깥 상자(제목 줄)는 장치 상태 화면이 그린다. 여기는 안쪽 내용만. -->
     <StackPanel>
-        <DockPanel Margin="0,0,0,10">
-            <TextBlock DockPanel.Dock="Right" Text="{Binding PiState}" FontWeight="SemiBold"
+        <Grid Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="하트비트" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="2" Text="{Binding PiState}" FontWeight="SemiBold"
+                       TextWrapping="Wrap" TextAlignment="Right" VerticalAlignment="Center"
                        Foreground="{Binding PiStateKey, Converter={StaticResource StatusToBrush}}"/>
-            <TextBlock Text="하트비트" Style="{StaticResource Label}"/>
-        </DockPanel>
+        </Grid>
 
         <ItemsControl ItemsSource="{Binding Items}" Focusable="False">
             <ItemsControl.ItemTemplate>
@@ -22,11 +28,17 @@
                     <Border Margin="0,0,0,8" Padding="10,8" BorderThickness="1" BorderBrush="{StaticResource Brush.Rule}"
                             Background="{Binding Value, Converter={StaticResource StatusToFill}}">
                         <StackPanel>
-                            <DockPanel>
-                                <TextBlock DockPanel.Dock="Right" Text="{Binding ValueText}" Style="{StaticResource ReadoutSmall}"
-                                           FontWeight="SemiBold" Foreground="{Binding Value, Converter={StaticResource StatusToBrush}}"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
                                 <TextBlock Text="{Binding Name}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                            </DockPanel>
+                                <TextBlock Grid.Column="2" Text="{Binding ValueText}" Style="{StaticResource ReadoutSmall}"
+                                           TextWrapping="Wrap" TextAlignment="Right" VerticalAlignment="Center"
+                                           FontWeight="SemiBold" Foreground="{Binding Value, Converter={StaticResource StatusToBrush}}"/>
+                            </Grid>
                             <TextBlock Text="{Binding Help}" Style="{StaticResource Hint}" Margin="0,4,0,0"
                                        Visibility="{Binding Help, Converter={StaticResource TextToVis}}"/>
                         </StackPanel>
