@@ -52,6 +52,8 @@
                     <TextBlock Text="MySQL 접속 문자열" Style="{StaticResource Label}"/>
                     <TextBox Text="{Binding MySqlConnection, UpdateSourceTrigger=PropertyChanged}" Height="26" Margin="0,4,0,0"
                              FontFamily="Consolas"/>
+                    <TextBlock Text="저장 시 기본 형식과 필수 항목을 검사합니다. 실제 서버·DB 연결은 재시작 후 확인하세요."
+                               Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,6,0,0"/>
                 </StackPanel>
             </HeaderedContentControl>
 
@@ -80,7 +82,7 @@
             <StackPanel Grid.Row="1" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,10,0,0">
                 <Button Content="저장" Command="{Binding SaveCommand}" Style="{StaticResource CmdMain}"/>
                 <Button Content="되돌리기" Command="{Binding RevertCommand}" Style="{StaticResource Cmd}"/>
-                <TextBlock Text="{Binding Message}" VerticalAlignment="Center" Margin="10,0,0,0" TextWrapping="Wrap">
+                <TextBlock Text="{Binding Message}" VerticalAlignment="Center" Margin="10,0,0,0" TextWrapping="Wrap" MaxWidth="560">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="{StaticResource Brush.Text}"/>
