@@ -72,13 +72,17 @@ CAMERAS = {
 }
 # SC-200 시험 PC에서 앞 카메라가 물리적으로 "left"/"right" 중 어느 쪽인지 정한다.
 # None이면 위 CAMERAS를 사용한다. USB를 다시 꽂은 날은 번호를 먼저 확인한다.
-SC200_FRONT_SIDE: str | None = None
+SC200_FRONT_SIDE: str | None = "left"   # 서버 PC: 측면 두 대가 같은 위치라 어느 쪽이든 됨 (12/03)
 # 역할 → USB 위치 (cam_identify.py 표의 "USB 위치" 열, 예: "0007.0000.0003.001.002.000.000.000.000").
 # 서버 PC에서 확인해 넣는다. USB 자리를 옮기면 다시 확인한다. 셋 다 채워야 사용한다.
-SC200_USB_LOCATIONS: dict[str, str | None] = {"top": None, "left": None, "right": None}
+SC200_USB_LOCATIONS: dict[str, str | None] = {  # 서버 PC 12/03 확인
+    "top":   "0000.0014.0000.001.000.000.000.000.000",
+    "right": "0000.0014.0000.005.000.000.000.000.000",
+    "left":  "0000.0014.0000.006.000.000.000.000.000",
+}
 SC200_VID = 0x32E6               # SC-200 (VID_32E6&PID_9251)
-# USB 위치로 못 찾을 때 쓰는 번호 (DSHOW·MSMF 공통). 시험 PC 값: 상단 1 / 오른쪽 2 / 왼쪽 3
-SC200_SOURCES = {"top": 1, "right": 2, "left": 3}
+# USB 위치로 못 찾을 때 쓰는 번호 (DSHOW·MSMF 공통). 서버 PC 값(12/03): 상단 0 / 오른쪽 1 / 왼쪽 2
+SC200_SOURCES = {"top": 0, "right": 1, "left": 2}
 FRAME_WIDTH, FRAME_HEIGHT = 640, 480
 CAMERA_CONTROL_PROPERTIES = {
     "gain": "CAP_PROP_GAIN",
