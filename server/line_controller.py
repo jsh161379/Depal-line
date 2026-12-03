@@ -15,7 +15,10 @@
   환경 Uno(event/env, 규약 v1.5)
     ENV_ALARM   가스·온습도 기준 초과 → WARN 이벤트 (라인은 계속). v1.4까지는 event/mega로 왔음 (지금도 받음)
 
-  새 퍽 올리기(feeder): 벨트 위 퍽이 MAX_ON_BELT보다 적고, 마지막으로 올린 뒤 FEED_INTERVAL_SEC가 지났을 때
+  새 퍽 올리기(feeder, v2): 로봇팔 1이 미리 집어 놓기 직전에서 기다리다가(pick hold), 벨트 위 모든 퍽이
+    측정 자리에 도착(또는 지남)했고 MAX_ON_BELT보다 적을 때 place → 앞 퍽이 측정하느라 벨트가 멈춘 동안 놓게 됨
+    측정 자리 도착은 Mega 중계의 AT_STATION 알림 (없으면 MEASURED·DIVERTED·SORTED로 대신 앎)
+    hold를 모르는 로봇팔(가짜 장치, v17)은 pick 한 번에 놓으므로 예전처럼 동작
   일시정지: 새 퍽을 올리지 않고 belt run:false (그 자리 정지)
   회차 종료: 새 퍽을 올리지 않고 belt run:false, drain:true (벨트 위 퍽을 모두 분류한 뒤 정지)
   비상정지: 실제 버튼(event/estop) 또는 작업자 화면 → arm1·mega에 estop, STOP_CONFIRMED
@@ -30,13 +33,13 @@ BROKER_PORT = 1883
 NAME = "controller"
 
 # 벨트 운용 (🟡 실제 구동 후 하드웨어 실측값으로 바꿀 것)
-MAX_ON_BELT = 2                 # 벨트 위에 동시에 둘 퍽 수
+MAX_ON_BELT = 3                 # 벨트 위에 동시에 둘 퍽 수 (v2: 분류 중 1 + 측정 중 1 + 새 퍽 1)
 FEED_INTERVAL_SEC = 3.0         # 로봇팔 1이 퍽을 올리는 최소 간격
-PUCK_TIMEOUT_SEC = 60.0         # 퍽을 올린 뒤 배출 완료까지 이 시간이 넘으면 ERROR + 일시정지
+PUCK_TIMEOUT_SEC = 120.0        # v4(12-02): 60→120 (실측 #1 YOLO 21초·측정 끝 34초). 퍽을 올린 뒤 배출 완료까지 이 시간이 넘으면 ERROR + 일시정지
 
 ACCEPT_TIMEOUT_SEC = 2.0        # accepted 응답까지
 TIMEOUT_SEC = {                 # done/failed 응답까지
-    "arm1": {"pick": 20, "estop": 3, "reset": 30},
+    "arm1": {"pick": 40, "place": 20, "estop": 3, "reset": 30},   # pick 실측 23초 (12/1)
     "mega": {"plan": 2, "route": 2, "belt": 2, "belt_drain": 60, "estop": 3, "reset": 30},
     "yolo": {"scan_pallet": 5},
     "agv":  {"go": 120, "return": 120},
@@ -46,9 +49,13 @@ TIMEOUT_SEC = {                 # done/failed 응답까지
 #   A 기준을 충족하지 못한 정상 측정은 NG_VOLTAGE로 분류한다. 무부하 전압을 먼저 본다.
 #   이 값은 회차 시작·브로커 연결 때 server/rules(retained)로 발행 → DB 저장 프로그램이 grading_rules에 저장
 #   → 검사 성적서(F6)가 결과의 rule_version으로 그 회차 기준값을 읽음 (성적서 합격 기준 = 라인 A 기준)
-RULE_VERSION = "temp-2026-11-25-no-b"
-RULE_EFFECTIVE_AT = "2026-11-25 00:00:00.000"
-GRADE_A = {"v_open_min": 1.50, "r_int_max": 1.2}
+# v3 (12-02): 하드웨어팀이 실물로 시험한 Mega v2.18 기준에 맞춤 (부하 20Ω)
+#   정상(A) = 개방 1.50V↑ + 부하 1.40V↑ + 내부저항 0.9Ω↓ / 내부저항 3Ω 초과 = 접촉 의심 → 재분류
+#   실제 분류는 Mega가 하므로, 중계가 보낸 mega_grade가 있으면 그것을 그대로 등급으로 씀 (기록 = 실제 분류함)
+RULE_VERSION = "hw-v2.18-2026-12-02"
+RULE_EFFECTIVE_AT = "2026-12-02 00:00:00.000"
+GRADE_A = {"v_open_min": 1.50, "r_int_max": 0.9, "v_load_min": 1.40}
+R_INT_CONTACT = 3.0             # 이보다 크면 접촉 의심 → 재분류 (Mega RI_CONTACT)
 
 USE_AGV = False                 # AGV가 준비되면 True (False면 출발 조건만 이벤트로 알림). 실행할 때 --agv를 붙여도 True
 AGV_BATCH = 6                   # A 몇 개마다 출발 (🟡 11/21 팀 결정: 팔레트 한 판 6개 = 6개입 한 팩)
@@ -102,6 +109,7 @@ class Puck:
     grade: str | None = None
     reason: str | None = None
     timed_out: bool = False
+    at_station: bool = False          # 측정 자리에 도착했거나 지났음 (다음 퍽을 놓아도 됨)
 
 
 # ---------- 판정 (규약 v1.2 4장 표, 위에서부터) ----------
@@ -117,8 +125,36 @@ def judge_before_measure(vision: dict):
     return None                                  # minus_up, unknown → 측정 (2중 확인)
 
 
+def judge_mega_grade(g: str, m: dict):
+    """Mega가 정한 결과 문장 → (등급, 이유). Mega가 실제로 그 함에 넣으므로 이것을 따름"""
+    if g == "정상":
+        return "A", None
+    if g == "전압불량":
+        v, vl, r = m.get("v_open"), m.get("v_load"), m.get("r_int")
+        if v is not None and v < GRADE_A["v_open_min"]:
+            return "NG_VOLTAGE", "전압 낮음"
+        if vl is not None and vl < GRADE_A["v_load_min"]:
+            return "NG_VOLTAGE", "부하전압 낮음"
+        return "NG_VOLTAGE", "내부저항 큼"
+    if g == "중단":
+        return "NG_VOLTAGE", "측정 중단"
+    if g.startswith("재분류(거꾸로)"):
+        return "RESORT", "측정 극성 반대"
+    if g.startswith("재분류(접촉 실패)"):
+        return "RESORT", "측정 실패"
+    if g.startswith("재분류(접촉 의심)"):
+        return "RESORT", "접촉 의심"
+    if g.startswith("재분류"):
+        return "RESORT", "접촉 불량"
+    return None
+
+
 def judge_measure(m: dict | None):
     """측정값으로 정함 → (등급, 이유). 사유는 통계에서 묶이도록 고정 문장만 씀"""
+    if m and m.get("mega_grade"):
+        got = judge_mega_grade(m["mega_grade"], m)
+        if got:
+            return got
     pol = (m or {}).get("polarity")
     if pol is None:
         return "RESORT", "측정 실패"
@@ -129,10 +165,16 @@ def judge_measure(m: dict | None):
     v, r = m.get("v_open"), m.get("r_int")
     if v is None or r is None:
         return "RESORT", "측정 실패"
-    # 두 조건을 모두 충족해야 A. 전압과 저항이 둘 다 기준 밖이면 전압 사유를 우선한다.
-    if v >= GRADE_A["v_open_min"] and r <= GRADE_A["r_int_max"]:
-        return "A", None
-    return "NG_VOLTAGE", "전압 낮음" if v < GRADE_A["v_open_min"] else "내부저항 큼"
+    vl = m.get("v_load")
+    if v < GRADE_A["v_open_min"]:
+        return "NG_VOLTAGE", "전압 낮음"
+    if r > R_INT_CONTACT:
+        return "RESORT", "접촉 의심"
+    if vl is not None and vl < GRADE_A["v_load_min"]:
+        return "NG_VOLTAGE", "부하전압 낮음"
+    if r > GRADE_A["r_int_max"]:
+        return "NG_VOLTAGE", "내부저항 큼"
+    return "A", None
 
 
 def rule_body() -> dict:
@@ -301,15 +343,26 @@ class LineController:
         return choice
 
     # ---------- 퍽 올리기 (회차) ----------
+    def place_ready(self) -> bool:
+        """벨트 위 퍽이 모두 측정 자리에 도착했거나 지났고, 자리가 남았을 때 놓음"""
+        return len(self.belt) < MAX_ON_BELT and all(p.at_station for p in self.belt)
+
+    def mark_at_station(self, puck: Puck):
+        """이 퍽과 그 앞 퍽은 모두 측정 자리를 지난 것 (벨트 순서대로 가므로)"""
+        for p in self.belt:
+            if p.bid <= puck.bid:
+                p.at_station = True
+
     async def pick(self, cell):
-        """로봇팔 1이 퍽을 벨트에 올림. 실패하면 작업자 선택 (다시 시도 / 건너뛰기)"""
+        """로봇팔 1이 퍽을 집어 놓기 직전에서 기다리다(hold), 앞 퍽이 측정 자리에 오면 놓음(place).
+        실패하면 작업자 선택 (다시 시도 / 건너뛰기)"""
         self.battery_id += 1
         bid = self.battery_id
         picked_at = now_str()
         while True:
             await self.set_step("pick")
             try:
-                await self.send("arm1", "pick", {"cell": cell}, battery_id=bid)
+                data = await self.send("arm1", "pick", {"cell": cell, "hold": True}, battery_id=bid)
                 break
             except CmdError as e:
                 await self.event("ERROR", f"#{bid} pick 실패 ({e.kind}: {e.detail})")
@@ -318,6 +371,27 @@ class LineController:
                     await self.event("WARN", f"#{bid} 집기를 건너뜀 (칸 {cell}, 결과 기록 안 함)")
                     return
                 await self.event("INFO", f"#{bid} pick 다시 시도")
+        if data.get("holding"):
+            await self.set_step("hold", f"#{bid} 들고 대기 — 앞 퍽이 측정 자리에 오면 놓음")
+            waited = time.monotonic()
+            while not self.place_ready() and not self.stop_requested:
+                if self.mode == "paused":
+                    await self.resume_event.wait()
+                    continue
+                await asyncio.sleep(0.1)
+            if time.monotonic() - waited > 0.5:
+                await self.event("INFO", f"#{bid} {time.monotonic() - waited:.1f}초 기다린 뒤 놓음")
+            while True:
+                await self.set_step("place")
+                try:
+                    await self.send("arm1", "place", battery_id=bid)
+                    break
+                except CmdError as e:
+                    await self.event("ERROR", f"#{bid} place 실패 ({e.kind}: {e.detail})")
+                    choice = await self.wait_operator("place 실패 — resume: 다시 놓기 / skip: 이 건전지 포기(손으로 빼기)")
+                    if choice == "skip":
+                        await self.event("WARN", f"#{bid} 놓기를 건너뜀 (칸 {cell}, 결과 기록 안 함)")
+                        return
         self.belt.append(Puck(bid, cell, picked_at))
         await self.set_step("running")
 
@@ -344,7 +418,8 @@ class LineController:
                 if self.mode == "paused":
                     await self.resume_event.wait()
                     continue
-                if len(self.belt) >= MAX_ON_BELT or time.monotonic() - last_feed < FEED_INTERVAL_SEC:
+                # v2: 벨트가 차 있어도 미리 집어 둠 (놓는 시점은 pick 안에서 기다림)
+                if time.monotonic() - last_feed < FEED_INTERVAL_SEC:
                     await asyncio.sleep(0.2)
                     continue
                 if not cells:
@@ -456,6 +531,7 @@ class LineController:
                 await self.event("ERROR", "퍽 줄에 없는 퍽이 측정 자리에 도착 (WAIT_PLAN)")
                 await self.pause("알 수 없는 퍽 도착 — 벨트 확인 후 resume")
                 return
+            self.mark_at_station(puck)
             if puck.vision is not None:
                 return            # YOLO 결과는 왔고 계획을 보내는 중 → 곧 도착
             puck.vision = dict(FAILED_VISION)
@@ -463,7 +539,15 @@ class LineController:
             await self.send_plan(puck)
             return
 
+        if ev == "AT_STATION":
+            puck = self.find(no) if no is not None else next((p for p in self.belt if not p.at_station), None)
+            if puck is not None:
+                self.mark_at_station(puck)
+            return
+
         puck = self.find(no)
+        if puck is not None and ev in ("MEASURED", "DIVERTED", "AT_PICK", "SORTED"):
+            self.mark_at_station(puck)
         if ev in ("MEASURED", "DIVERTED", "AT_PICK", "SORTED") and puck is None:
             await self.event("ERROR", f"{ev} 알림의 번호 #{no}가 퍽 줄에 없음")
             await self.pause("퍽 순서 불일치 — 벨트 확인 후 resume")
