@@ -31,6 +31,9 @@
    <TextBlock DockPanel.Dock="Right" Text="{Binding SupplyText}" Style="{StaticResource Caption}" Margin="12,0,0,0"/>
    <TextBlock Text="{Binding ModeNote}" Foreground="{StaticResource Blue}" FontSize="13" TextWrapping="Wrap"/>
    </DockPanel>
+   <TextBlock Text="{Binding ConnectionBlockReason}" Foreground="{StaticResource Red}" FontSize="13"
+              FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,6,0,0"
+              Visibility="{Binding HasConnectionBlock, Converter={StaticResource BoolToVis}}"/>
    <WrapPanel Margin="0,8,0,0" Visibility="{Binding IsDemo, Converter={StaticResource BoolToVis}}" IsEnabled="{Binding IsIdle}">
     <TextBlock Text="연습용 A등급 추가" VerticalAlignment="Center" FontSize="13" Margin="0,0,10,0"/>
     <TextBox Text="{Binding DemoAddCount, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Input}" Width="84" MinHeight="32"/>

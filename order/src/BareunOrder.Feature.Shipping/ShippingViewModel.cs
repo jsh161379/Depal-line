@@ -33,7 +33,15 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
         Pending.SortDescriptions.Add(new SortDescription("Order.ReceivedAt", ListSortDirection.Ascending));
         OnTheWay = new ListCollectionView(_rows) { Filter = r => ((ShippingRow)r).Order.Status == OrderStatus.Shipping };
         store.Changed += Refresh;
-        store.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(OrderStore.IsConnected)) NotifyCommands(); };
+        store.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(OrderStore.IsConnected)) ConnectionOrSupplyChanged();
+        };
+        supply.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(LineSupplyReader.Error) or nameof(LineSupplyReader.ReadAt))
+                ConnectionOrSupplyChanged();
+        };
         supply.Changed += () =>
         {
             foreach (var row in _rows) row.Checklist.NotifyEligibilityChanged();
@@ -54,6 +62,14 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
     public bool IsShort => LineReadyA < NeededBatteries;
     public string SupplyText => _supply.StatusText;
     public bool IsDemo => _settings.UseFakeOrders;
+    public string ConnectionBlockReason => IsDemo ? ""
+        : !_store.IsConnected ? "출고 불가 · 주문 서버 연결이 끊겼습니다. 연결 복구 후 다시 확인하세요."
+        : _supply.IsExample ? "출고 불가 · 실제 DB 연결 설정이 필요합니다. 예시 수량으로는 출고할 수 없습니다."
+        : _supply.Error != null ? "출고 불가 · DB 수량 조회에 실패했습니다. 연결을 확인하고 ‘수량 새로 고침’을 누르세요."
+        : _supply.ReadAt == null ? "출고 불가 · DB 수량을 아직 확인하지 못했습니다. ‘수량 새로 고침’을 누르세요."
+        : "";
+    private bool CanUseLiveSupply => ConnectionBlockReason.Length == 0;
+    public bool HasConnectionBlock => !CanUseLiveSupply;
     public string ModeNote => IsDemo
         ? "연습 모드 · 예시 주문과 수량을 사용합니다. 실제 주문은 전송하지 않습니다."
         : "실제 연결 모드 · 서버 연결과 DB 수량을 확인한 뒤 출고합니다.";
@@ -67,11 +83,13 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
     public int UnconfirmedCheckedCount => PendingRows.Count(r => r.IsChecked && !r.Checklist.IsComplete);
     public string SelectedChecklistText => Selected?.Checklist.StatusText ?? "먼저 출고할 주문을 선택하세요.";
     public string CheckedReadiness => CheckedCount == 0 ? "왼쪽에서 출고할 주문을 체크하세요."
+        : !CanUseLiveSupply ? ConnectionBlockReason
         : IsCheckedShort ? $"{CheckedBatteries - LineReadyA:N0}개 부족 · 선택 수량을 줄여 주세요."
         : UnconfirmedCheckedCount > 0 ? $"출고 지시서 {UnconfirmedCheckedCount}건 확인 필요"
         : $"출고 가능 · 처리 후 {LineReadyA - CheckedBatteries:N0}개 남음";
     public string SelectedReadiness => Selected == null ? ""
         : Selected.Order.Status != OrderStatus.Inspect ? "이미 출고된 주문입니다."
+        : !CanUseLiveSupply ? ConnectionBlockReason
         : Selected.Order.BatteryCount > LineReadyA ? $"필요 {Selected.Order.BatteryCount:N0}개 · {Selected.Order.BatteryCount - LineReadyA:N0}개 부족"
         : $"필요 {Selected.Order.BatteryCount:N0}개 · 출고 가능";
     public ObservableCollection<string> Results { get; } = new();
@@ -95,16 +113,18 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
         OnPropertyChanged(nameof(SelectedChecklistText));
         ReviewSelectedCommand.NotifyCanExecuteChanged();
         if (value == null) return;
+        if (value.Order.Status == OrderStatus.Inspect && !CanUseLiveSupply)
+        { Message = ConnectionBlockReason; return; }
         Message = value.NeedsReview ? "일부 전송이 진행된 주문입니다. 작업 기록과 서버 저장 상태를 확인해 주세요."
             : value.Order.Status == OrderStatus.Inspect ? !value.Checklist.IsComplete
                 ? "출고 지시서를 열어 상품·수량, 포장 상태, 송장·배송지를 체크하고 ‘확인 완료’를 눌러 주세요."
                 : "출고 지시서 확인을 마쳤습니다. 물량을 확인하고 출고하세요."
             : "배송 중인 주문입니다. 출고 지시서·거래명세서를 다시 인쇄할 수 있습니다.";
     }
-    private bool CanShip() => !IsBusy && Selected is { NeedsReview: false } r && r.Checklist.IsComplete
+    private bool CanShip() => !IsBusy && CanUseLiveSupply && Selected is { NeedsReview: false } r && r.Checklist.IsComplete
         && r.Order.Status == OrderStatus.Inspect && r.Order.BatteryCount > 0 && r.Order.BatteryCount <= LineReadyA
         && TrackingRules.Error(r.Courier, r.Tracking) == null;
-    private bool CanShipChecked() => !IsBusy && CheckedCount > 0 && !IsCheckedShort && UnconfirmedCheckedCount == 0
+    private bool CanShipChecked() => !IsBusy && CanUseLiveSupply && CheckedCount > 0 && !IsCheckedShort && UnconfirmedCheckedCount == 0
         && PendingRows.Where(r => r.IsChecked).All(r => !r.NeedsReview && TrackingRules.Error(r.Courier, r.Tracking) == null);
     private bool CanReviewSelected() => CanPrintInstruction();
     private bool CanUse() => !IsBusy;
@@ -113,6 +133,7 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
     private bool HasEnoughForInstruction(IReadOnlyList<ShippingRow> rows)
     {
         if (rows.Count == 0 || rows.Any(r => r.Order.Status is not (OrderStatus.Inspect or OrderStatus.Shipping or OrderStatus.Delivered))) return false;
+        if (rows.Any(r => r.Order.Status == OrderStatus.Inspect) && !CanUseLiveSupply) return false;
         var required = rows.Where(r => r.Order.Status == OrderStatus.Inspect).Sum(r => r.Order.BatteryCount);
         return required <= LineReadyA;
     }
@@ -131,6 +152,7 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
     private async Task ProcessAsync(IReadOnlyList<ShippingRow> rows)
     {
         if (IsBusy || rows.Count == 0) return;
+        if (!CanUseLiveSupply) { Message = ConnectionBlockReason; return; }
         var errors = new List<string>();
         var numbers = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in rows)
@@ -176,6 +198,7 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
             }
             if (!_dialogs.Confirm($"{rows.Count}건, 건전지 {total:N0}개를 출고할까요?\n" +
                 "주문별 송장과 검사 회차를 연결하고 배송 중으로 변경합니다." + (IsDemo ? "\n현재는 연습 모드입니다." : ""))) return;
+            if (!CanUseLiveSupply) { Message = ConnectionBlockReason; return; }
 
             Results.Clear();
             var completed = 0;
@@ -183,7 +206,7 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
             foreach (var row in rows)
             {
                 reported.Add(row);
-                if (row.Order.Status != OrderStatus.Inspect || !row.Checklist.IsComplete || (!IsDemo && !_store.IsConnected))
+                if (row.Order.Status != OrderStatus.Inspect || !row.Checklist.IsComplete || !CanUseLiveSupply)
                 { row.Result = "미처리 · 주문 상태 또는 서버 연결이 변경됨"; Results.Add($"{row.Order.No} · {row.Result}"); break; }
                 var takes = _allocation.Plan(_supply.Runs, row.Order.BatteryCount);
                 if (takes == null) { row.Result = "미처리 · 수량 변경"; Results.Add($"{row.Order.No} · {row.Result}"); break; }
@@ -291,7 +314,7 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
         foreach (var order in _store.Orders)
         {
             if (_rows.Any(r => r.Order == order)) continue;
-            var row = new ShippingRow(order, () => LineReadyA);
+            var row = new ShippingRow(order, () => CanUseLiveSupply ? LineReadyA : 0);
             row.PropertyChanged += RowChanged;
             row.Checklist.PropertyChanged += (_, e) =>
             {
@@ -323,9 +346,17 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
         foreach (var name in new[] { nameof(BadgeCount), nameof(PendingCount), nameof(NeededBatteries), nameof(LineReadyA),
             nameof(IsShort), nameof(SupplyText), nameof(CheckedCount), nameof(CheckedBatteries), nameof(CheckedSummary),
             nameof(IsCheckedShort), nameof(CheckedReadiness), nameof(SelectedReadiness), nameof(UnconfirmedCheckedCount), nameof(SelectedChecklistText),
-            nameof(InstructionButtonText), nameof(InstructionOrderCount) })
+            nameof(InstructionButtonText), nameof(InstructionOrderCount), nameof(ConnectionBlockReason), nameof(HasConnectionBlock) })
             OnPropertyChanged(name);
         NotifyCommands();
+    }
+    private void ConnectionOrSupplyChanged()
+    {
+        foreach (var row in _rows) row.Checklist.NotifyEligibilityChanged();
+        if (!CanUseLiveSupply) Message = ConnectionBlockReason;
+        else if (Message.StartsWith("출고 불가 ·", StringComparison.Ordinal))
+            Message = "연결 차단 조건이 해제됐습니다. 출고 지시서와 수량을 확인한 뒤 출고하세요.";
+        NotifySummary();
     }
     private void NotifyCommands()
     {
