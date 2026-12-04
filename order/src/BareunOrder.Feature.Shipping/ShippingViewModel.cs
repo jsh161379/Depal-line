@@ -18,17 +18,23 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
     private readonly LineSupplyReader _supply;
     private readonly AppSettings _settings;
     private readonly IShippingDialogs _dialogs;
+    private readonly IShippingReviewStore? _reviews;
     private readonly ShippingAllocation _allocation = new();
     private readonly ObservableCollection<ShippingRow> _rows = new();
 
     public ShippingViewModel(OrderStore store, ChatStore chat, LineSupplyReader supply,
         AppSettings settings, IShippingDialogs dialogs)
+        : this(store, chat, supply, settings, dialogs, null) { }
+
+    public ShippingViewModel(OrderStore store, ChatStore chat, LineSupplyReader supply,
+        AppSettings settings, IShippingDialogs dialogs, IShippingReviewStore? reviews)
     {
         _store = store;
         _chat = chat;
         _supply = supply;
         _settings = settings;
         _dialogs = dialogs;
+        _reviews = reviews;
         Pending = new ListCollectionView(_rows) { Filter = r => ((ShippingRow)r).Order.Status == OrderStatus.Inspect };
         Pending.SortDescriptions.Add(new SortDescription("Order.ReceivedAt", ListSortDirection.Ascending));
         OnTheWay = new ListCollectionView(_rows) { Filter = r => ((ShippingRow)r).Order.Status == OrderStatus.Shipping };
@@ -53,8 +59,6 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
     public ListCollectionView Pending { get; }
     public ListCollectionView OnTheWay { get; }
     public string CourierName => ShippingRow.FixedCourier;
-    public string TrackingNote => IsDemo ? "연습용 자동 송장 · 실제 택배 조회에는 사용할 수 없습니다."
-        : "택배사가 발급한 송장을 입력하세요. 실제 자동 발급은 택배사 연동 후 사용할 수 있습니다.";
     public int BadgeCount => Pending.Count;
     public int PendingCount => Pending.Count;
     public int NeededBatteries => PendingRows.Sum(r => r.Order.BatteryCount);
@@ -111,6 +115,7 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
     {
         OnPropertyChanged(nameof(SelectedReadiness));
         OnPropertyChanged(nameof(SelectedChecklistText));
+        GenerateTestTrackingCommand.NotifyCanExecuteChanged();
         ReviewSelectedCommand.NotifyCanExecuteChanged();
         if (value == null) return;
         if (value.Order.Status == OrderStatus.Inspect && !CanUseLiveSupply)
@@ -128,6 +133,18 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
         && PendingRows.Where(r => r.IsChecked).All(r => !r.NeedsReview && TrackingRules.Error(r.Courier, r.Tracking) == null);
     private bool CanReviewSelected() => CanPrintInstruction();
     private bool CanUse() => !IsBusy;
+    private bool CanGenerateTestTracking() => !IsBusy && Selected is { NeedsReview: false } row
+        && row.Order.Status == OrderStatus.Inspect && string.IsNullOrWhiteSpace(row.Tracking);
+
+    [RelayCommand(CanExecute = nameof(CanGenerateTestTracking))]
+    private void GenerateTestTracking()
+    {
+        if (!CanGenerateTestTracking()) return;
+        var used = new HashSet<string>(_store.Orders.Select(o => TrackingRules.Normalize(o.Tracking))
+            .Concat(_rows.Select(r => r.NormalizedTracking)), StringComparer.Ordinal);
+        Selected!.Tracking = DemoTrackingNumbers.Create(used);
+        Message = "송장번호를 입력했습니다.";
+    }
     private bool CanPrint() => !IsBusy && (CheckedCount > 0 || Selected != null);
     private bool CanPrintInstruction() => CanPrint() && HasEnoughForInstruction(DocumentRows());
     private bool HasEnoughForInstruction(IReadOnlyList<ShippingRow> rows)
@@ -196,8 +213,7 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
                 _dialogs.Show(Message);
                 return;
             }
-            if (!_dialogs.Confirm($"{rows.Count}건, 건전지 {total:N0}개를 출고할까요?\n" +
-                "주문별 송장과 검사 회차를 연결하고 배송 중으로 변경합니다." + (IsDemo ? "\n현재는 연습 모드입니다." : ""))) return;
+            if (!_dialogs.Confirm("출고하시겠습니까?")) return;
             if (!CanUseLiveSupply) { Message = ConnectionBlockReason; return; }
 
             Results.Clear();
@@ -220,7 +236,7 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
                     await _store.ChangeStatusAsync(row.Order, OrderStatus.Shipping);
                     row.Tracking = row.NormalizedTracking;
                     row.IsChecked = false;
-                    row.Result = IsDemo ? "연습 출고 완료" : _store.IsConnected ? "출고 전송 완료" : "서버 재전송 대기 · 작업 기록 확인";
+                    row.Result = IsDemo || _store.IsConnected ? "출고 완료" : "서버 재전송 대기 · 작업 기록 확인";
                     Results.Add($"{row.Order.No} · {row.Result}");
                     completed++;
                     if (!IsDemo && !_store.IsConnected) { row.NeedsReview = true; break; }
@@ -240,7 +256,9 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
                 row.Result = "미처리 · 앞 주문에서 처리가 중단됨";
                 Results.Add($"{row.Order.No} · {row.Result}");
             }
-            Message = $"{rows.Count}건 중 {completed}건 처리, {rows.Count - completed}건 미완료. 아래 처리 결과를 확인하세요.";
+            Message = completed == rows.Count && rows.All(r => !r.NeedsReview)
+                ? "출고 완료됐습니다."
+                : $"{rows.Count}건 중 {completed}건 처리, {rows.Count - completed}건 미완료. 아래 처리 결과를 확인하세요.";
         }
         catch (Exception ex) { Message = "출고 준비에 실패했습니다. " + ex.Message; _dialogs.Show(Message); }
         finally { IsBusy = false; Refresh(); }
@@ -314,7 +332,7 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
         foreach (var order in _store.Orders)
         {
             if (_rows.Any(r => r.Order == order)) continue;
-            var row = new ShippingRow(order, () => CanUseLiveSupply ? LineReadyA : 0);
+            var row = new ShippingRow(order, () => CanUseLiveSupply ? LineReadyA : 0, _reviews);
             row.PropertyChanged += RowChanged;
             row.Checklist.PropertyChanged += (_, e) =>
             {
@@ -369,5 +387,6 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
         PrintStatementCommand.NotifyCanExecuteChanged();
         ReviewSelectedCommand.NotifyCanExecuteChanged();
         AddDemoSupplyCommand.NotifyCanExecuteChanged();
+        GenerateTestTrackingCommand.NotifyCanExecuteChanged();
     }
 }

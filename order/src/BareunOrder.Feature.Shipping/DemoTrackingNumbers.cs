@@ -2,9 +2,16 @@ using System.Security.Cryptography;
 
 namespace BareunOrder.Feature.Shipping;
 
-/// <summary>연습 모드 전용 번호. 실제 택배 접수·송장 발급 API를 대체하지 않는다.</summary>
+/// <summary>프로젝트 테스트 전용 990 접두사 번호. 실제 택배 접수·송장 발급 API를 대체하지 않는다.</summary>
 public static class DemoTrackingNumbers
 {
+    public static bool IsTestNumber(string? tracking)
+    {
+        var value = TrackingRules.Normalize(tracking);
+        return value.Length == 12 && value.StartsWith("990", StringComparison.Ordinal)
+            && value.All(c => c is >= '0' and <= '9');
+    }
+
     public static string Create(ISet<string> used)
     {
         for (var i = 0; i < 100; i++)

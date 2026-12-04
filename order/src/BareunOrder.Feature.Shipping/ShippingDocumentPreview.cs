@@ -11,7 +11,7 @@ public sealed class ShippingDocumentPreview : DockPanel
 {
     public FlowDocumentScrollViewer Viewer { get; }
 
-    public ShippingDocumentPreview(FlowDocument document, Action print, int count)
+    public ShippingDocumentPreview(FlowDocument document, Action print, int count, Action? savePdf = null, Action? saveExcel = null)
     {
         Background = new SolidColorBrush(Color.FromRgb(238, 240, 243));
         TextElement.SetFontFamily(this, new FontFamily("Malgun Gothic"));
@@ -24,12 +24,14 @@ public sealed class ShippingDocumentPreview : DockPanel
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, BorderThickness = new Thickness(0) };
         var minus = Button("−", () => Viewer.Zoom = Math.Max(Viewer.MinZoom, Viewer.Zoom - 10));
         var plus = Button("＋", () => Viewer.Zoom = Math.Min(Viewer.MaxZoom, Viewer.Zoom + 10));
-        var printButton = Button("인쇄 / PDF 저장", print);
+        var printButton = Button("인쇄", print);
         printButton.FontWeight = FontWeights.SemiBold;
         toolbar.Children.Add(minus);
         toolbar.Children.Add(zoomText);
         toolbar.Children.Add(plus);
         toolbar.Children.Add(printButton);
+        if (savePdf != null) toolbar.Children.Add(Button("PDF 저장", savePdf));
+        if (saveExcel != null) toolbar.Children.Add(Button("엑셀 저장", saveExcel));
         toolbar.Children.Add(new TextBlock { Text = $"총 {count}건 · 아래로 스크롤해서 확인하세요.",
             VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0), FontSize = 13 });
         zoomText.SetBinding(TextBlock.TextProperty, new Binding(nameof(Viewer.Zoom)) { Source = Viewer, StringFormat = "{0:0}%" });

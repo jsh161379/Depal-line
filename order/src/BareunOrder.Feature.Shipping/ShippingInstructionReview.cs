@@ -14,6 +14,8 @@ public sealed class ShippingInstructionReview : DockPanel
     private readonly bool _demo;
     private readonly Action _print;
     private readonly Action _close;
+    private readonly Action? _savePdf;
+    private readonly Action? _saveExcel;
     private readonly DateTime _issuedAt;
     private readonly ContentControl _content = new();
     private readonly TextBlock _progress = new() { FontSize = 14, VerticalAlignment = VerticalAlignment.Center,
@@ -26,11 +28,12 @@ public sealed class ShippingInstructionReview : DockPanel
     public string CurrentOrderNo => _rows[CurrentIndex].Order.No;
 
     public ShippingInstructionReview(IReadOnlyList<ShippingRow> rows, string staff, bool demo,
-        Action print, Action close, DateTime? issuedAt = null)
+        Action print, Action close, DateTime? issuedAt = null, Action? savePdf = null, Action? saveExcel = null)
     {
         if (rows.Count == 0) throw new ArgumentException("확인할 주문이 없습니다.", nameof(rows));
         _rows = rows.ToArray(); _staff = staff; _demo = demo; _print = print; _close = close;
         _issuedAt = issuedAt ?? DateTime.Now;
+        _savePdf = savePdf; _saveExcel = saveExcel;
         Background = new SolidColorBrush(Color.FromRgb(238, 240, 243));
         TextElement.SetFontFamily(this, new FontFamily("Malgun Gothic"));
         var navigation = new DockPanel { Margin = new Thickness(16, 12, 16, 4) };
@@ -71,7 +74,7 @@ public sealed class ShippingInstructionReview : DockPanel
         _next.IsEnabled = FindUnconfirmed(CurrentIndex) is var next && next >= 0 && next != CurrentIndex;
         var document = ShippingDocuments.BuildInstructionPreview(new[] { _rows[CurrentIndex] }, _staff, _demo,
             _issuedAt, OnCompleted);
-        _content.Content = new ShippingDocumentPreview(document, _print, _rows.Count);
+        _content.Content = new ShippingDocumentPreview(document, _print, _rows.Count, _savePdf, _saveExcel);
     }
     private void OnCompleted()
     {
@@ -82,7 +85,9 @@ public sealed class ShippingInstructionReview : DockPanel
     private void UpdateProgress()
     {
         var completed = _rows.Count(r => r.Order.Status != OrderStatus.Inspect || r.Checklist.IsComplete);
-        _progress.Text = $"선택 {_rows.Count}건 · 확인 {completed}/{_rows.Count}건 · 현재 {CurrentIndex + 1}번째";
+        _progress.Text = _rows.All(r => r.Order.Status != OrderStatus.Inspect)
+            ? $"출고 기록 · 선택 {_rows.Count}건 · 현재 {CurrentIndex + 1}번째"
+            : $"선택 {_rows.Count}건 · 확인 {completed}/{_rows.Count}건 · 현재 {CurrentIndex + 1}번째";
     }
     private static Button MakeButton(string text, Action action)
     {
