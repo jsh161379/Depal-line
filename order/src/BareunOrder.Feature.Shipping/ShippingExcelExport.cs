@@ -76,7 +76,7 @@ public static class ShippingExcelExport
         Info(2, "주문번호", order.No); Info(3, "접수 시각", order.ReceivedAt.ToString("yyyy-MM-dd HH:mm", Invariant));
         Info(4, "상태", order.Status); Info(5, "받는 분", order.Name); Info(6, "연락처", order.Phone);
         Info(7, "배송지", order.Address); Info(8, "요청사항", order.Memo); Info(9, "택배사", order.Courier);
-        Info(10, "송장번호", order.Tracking);
+        Info(10, "송장 번호", order.Tracking);
         var review = order.Review;
         Info(11, "지시서 확인", review?.IsComplete == true ? $"{review.By} · {review.At:yyyy-MM-dd HH:mm}"
             : (order.Status is "배송 중" or "배송 완료") ? "출고 완료 · 확인 기록 없음" : "확인 미완료");
