@@ -622,7 +622,7 @@ public sealed partial class CertificateViewModel : ObservableObject {
 
         var rows = new List<CheckRow>
         {
-            new("외관 (스크래치·스티커·훼손·부식)", "불량 없음", visualResult, visualOk),
+            new("외관 (스크래치·손상·부식)", "불량 없음", visualResult, visualOk),
             new("극 방향 (외관·전기)", "정극성 / 방향 정상", polarityResult, polarityOk),
             new("무부하 전압 (평균)", $"{vOpenMin:0.00} V 이상", vOpenResult, vOpenOk),
             BuildLoadRow(vLoadMin, s.VLoadAvg, vLoadResult),
@@ -682,7 +682,7 @@ public sealed partial class CertificateViewModel : ObservableObject {
 
         var rows = new List<CheckRow>
         {
-            new("외관 (스크래치·스티커·훼손·부식)", "불량 없음", "-", false),
+            new("외관 (스크래치·손상·부식)", "불량 없음", "-", false),
             new("극 방향 (외관·전기)", "정극성 / 방향 정상", "-", false),
             new("무부하 전압 (평균)", $"{vOpenMin:0.00} V 이상", "-", false),
             BuildLoadRow(vLoadMin, null, "-"),
@@ -721,7 +721,7 @@ public sealed partial class CertificateViewModel : ObservableObject {
 
         var rows = new List<CheckRow>
         {
-            new("외관 (스크래치·스티커·훼손·부식)", "불량 없음", $"{o.BatteryCount}/{o.BatteryCount} 통과", true),
+            new("외관 (스크래치·손상·부식)", "불량 없음", $"{o.BatteryCount}/{o.BatteryCount} 통과", true),
             new("극 방향 (외관·전기)", "정극성 / 방향 정상", $"정상 {o.BatteryCount}/{o.BatteryCount}", true),
             new("무부하 전압 (평균)", $"{FallbackAGradeVOpenMin:0.00} V 이상", $"{vOpen:0.000} V", vOpen >= FallbackAGradeVOpenMin),
             BuildLoadRow(FallbackAGradeVLoadMin, vLoad, $"{vLoad:0.000} V"),
