@@ -16,8 +16,17 @@ public sealed class ShippingChecklistPanel : Border
         Padding = new Thickness(18);
         Margin = new Thickness(0, 8, 0, 8);
         var body = new StackPanel();
-        body.Children.Add(new TextBlock { Text = "출고 전 확인 · " + row.Order.No,
+        var historical = row.Order.Status is BareunOrder.Core.Models.OrderStatus.Shipping or BareunOrder.Core.Models.OrderStatus.Delivered;
+        body.Children.Add(new TextBlock { Text = (historical ? "출고 확인 기록 · " : "출고 전 확인 · ") + row.Order.No,
             FontSize = 17, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap });
+        if (historical)
+        {
+            var record = new TextBlock { FontSize = 14, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,8,0,0) };
+            record.SetBinding(TextBlock.TextProperty, new Binding(nameof(ShippingChecklist.StatusText)) { Source = row.Checklist });
+            body.Children.Add(record);
+            Child = body;
+            return;
+        }
         body.Children.Add(new TextBlock { Text = "아래 3개를 체크하고 ‘확인 완료’를 누르면 이 주문을 출고할 수 있습니다.",
             FontSize = 14, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 10) });
         void AddCheck(string label, string property)

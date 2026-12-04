@@ -139,7 +139,8 @@
       <TextBlock Text="{Binding Selected.Courier}" FontWeight="SemiBold" FontSize="14"/>
       <TextBlock Text="송장번호" Style="{StaticResource Caption}" Margin="0,14,0,6"/>
       <TextBox Style="{StaticResource Input}" Text="{Binding Selected.Tracking, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsDemo}" FontFamily="{StaticResource Mono}" FontSize="16"/>
-      <TextBlock Text="{Binding TrackingNote}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+      <Button Content="송장 자동 입력" Style="{StaticResource Btn.Small}" Command="{Binding GenerateTestTrackingCommand}" Margin="0,8,0,0"
+              ToolTip="선택한 주문의 빈 송장란에 번호를 자동 입력합니다."/>
       <TextBlock Text="{Binding Selected.TrackingError}" Foreground="{StaticResource Red}" TextWrapping="Wrap" FontSize="13" Margin="0,6,0,0"/>
      </StackPanel>
     </StackPanel>

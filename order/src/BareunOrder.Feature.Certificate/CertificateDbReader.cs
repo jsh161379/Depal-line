@@ -26,6 +26,7 @@ public sealed record CertificateDbSummary(
     string? RuleVersion,
     double? RuleVOpenMin,
     double? RuleRIntMax,
+    double? RuleVLoadMin,
     bool IsRuleFromDb,
     string? RuleNotice,
     IReadOnlyList<RunSummaryRow> Runs);
@@ -167,7 +168,7 @@ public static class CertificateDbReader {
         }
 
         // 4. grading_rules 조회 (연결 회차 적용 기준 우선 -> 없으면 최신 유효 기준 -> 권한/데이터 없으면 안전 폴백)
-        var (ruleVersion, ruleVOpenMin, ruleRIntMax, isRuleFromDb, ruleNotice) =
+        var (ruleVersion, ruleVOpenMin, ruleRIntMax, ruleVLoadMin, isRuleFromDb, ruleNotice) =
             await LoadGradingRuleAsync(conn, orderNo, runs.Count > 0, ct);
 
         return new CertificateDbSummary(
@@ -191,12 +192,13 @@ public static class CertificateDbReader {
             RuleVersion: ruleVersion,
             RuleVOpenMin: ruleVOpenMin,
             RuleRIntMax: ruleRIntMax,
+            RuleVLoadMin: ruleVLoadMin,
             IsRuleFromDb: isRuleFromDb,
             RuleNotice: ruleNotice,
             Runs: runs);
     }
 
-    private static async Task<(string? Version, double? VOpenMin, double? RIntMax, bool IsFromDb, string? Notice)>
+    private static async Task<(string? Version, double? VOpenMin, double? RIntMax, double? VLoadMin, bool IsFromDb, string? Notice)>
         LoadGradingRuleAsync(MySqlConnection conn, string orderNo, bool hasRuns, CancellationToken ct) {
         try {
             // 4-1. 주문에 연결된 LINE 회차 A등급 배터리에 실제 적용된 판정 기준 조회
@@ -232,15 +234,16 @@ public static class CertificateDbReader {
                         ? linkedRules[0].Version
                         : $"{linkedRules[0].Version} 외 {linkedRules.Count - 1}건";
 
-                    if (TryParseAGradeThresholds(linkedRules[0].Json, out var vMin, out var rMax)) {
+                    if (TryParseAGradeThresholds(linkedRules[0].Json, out var vMin, out var rMax, out var vLoad)) {
                         string? notice = linkedRules.Count > 1
                             ? $"연결 회차에 기준 {linkedRules.Count}개 혼재({string.Join(", ", linkedRules.Select(x => x.Version))}) — 최신 기준({linkedRules[0].Version}) 적용"
                             : null;
-                        return (versionText, vMin, rMax, true, notice);
+                        return (versionText, vMin, rMax, vLoad, true, notice);
                     }
 
                     return (
                         versionText,
+                        null,
                         null,
                         null,
                         false,
@@ -263,22 +266,23 @@ public static class CertificateDbReader {
                 if (await r.ReadAsync(ct)) {
                     var version = r.IsDBNull(0) ? null : r.GetString(0).Trim();
                     var json = r.IsDBNull(1) ? null : Convert.ToString(r.GetValue(1), CultureInfo.InvariantCulture);
-                    if (!string.IsNullOrEmpty(version) && TryParseAGradeThresholds(json, out var vMin, out var rMax)) {
+                    if (!string.IsNullOrEmpty(version) && TryParseAGradeThresholds(json, out var vMin, out var rMax, out var vLoad)) {
                         var notice = hasRuns ? "연결 회차에 rule_id가 없어 최신 grading_rules 기준을 적용함" : null;
-                        return (version, vMin, rMax, true, notice);
+                        return (version, vMin, rMax, vLoad, true, notice);
                     }
                 }
             }
 
-            return (null, null, null, false, "DB grading_rules에 유효한 기준이 없어 임시 기준을 적용함");
+            return (null, null, null, null, false, "DB grading_rules에 유효한 기준이 없어 임시 기준을 적용함");
         } catch (MySqlException ex) {
-            return (null, null, null, false, $"grading_rules 조회 생략 — 임시 기준 적용 ({ex.Message})");
+            return (null, null, null, null, false, $"grading_rules 조회 생략 — 임시 기준 적용 ({ex.Message})");
         }
     }
 
-    private static bool TryParseAGradeThresholds(string? json, out double? vOpenMin, out double? rIntMax) {
+    private static bool TryParseAGradeThresholds(string? json, out double? vOpenMin, out double? rIntMax, out double? vLoadMin) {
         vOpenMin = null;
         rIntMax = null;
+        vLoadMin = null;
         if (string.IsNullOrWhiteSpace(json)) return false;
 
         try {
@@ -300,6 +304,8 @@ public static class CertificateDbReader {
 
             vOpenMin = ReadDouble(aObj, "v_open_min");
             rIntMax = ReadDouble(aObj, "r_int_max");
+            // 12/2 hw-v2.18: 부하 전압 기준은 있을 때만 읽음 (예전 기준에는 없음 → 성적서에서 참고 항목)
+            vLoadMin = ReadDouble(aObj, "v_load_min");
             return vOpenMin.HasValue && rIntMax.HasValue;
         } catch (JsonException) {
             return false;

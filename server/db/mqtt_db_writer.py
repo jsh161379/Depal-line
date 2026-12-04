@@ -176,6 +176,7 @@ class Result(BaseModel):
 class GradeThreshold(BaseModel):
     v_open_min: Voltage
     r_int_max: Resistance
+    v_load_min: Voltage | None = None  # added in rule hw-v2.18 (load-voltage check); older rules omit it
 
 
 class GradingThresholds(BaseModel):

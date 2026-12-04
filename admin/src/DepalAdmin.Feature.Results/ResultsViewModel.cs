@@ -76,8 +76,22 @@ public sealed class ResultRow
     {
         null => "-",
         { Status: "failed" } => "검사 실패",
-        { Result: "defect" } v when v.Defects.Count > 0 => $"불량({v.DefectsText}) {v.Conf:0.00}",
+        { Result: "defect" } v when v.Defects.Count > 0 =>
+            $"불량({string.Join(", ", v.Defects.Select(d => DefectText(d.Type)).Distinct())}) {v.Conf:0.00}",
+        { Result: "defect" } v => $"불량 {v.Conf:0.00}",
+        { Result: "normal" } v => $"정상 {v.Conf:0.00}",
         var v => $"{v.Result} {v.Conf:0.00}",
+    };
+
+    /// <summary>불량 종류 (YOLO 클래스 이름) → 한글. 이력 조회 상세 화면과 같은 말을 쓴다.</summary>
+    private static string DefectText(string type) => type switch
+    {
+        "scratch" => "기스",
+        "dent" => "찌그러짐",
+        "damage" => "훼손",
+        "sticker" => "스티커",
+        "corrosion" or "rust" => "부식",
+        _ => type,
     };
 
     public string PolarityText => Raw.Vision?.Polarity switch

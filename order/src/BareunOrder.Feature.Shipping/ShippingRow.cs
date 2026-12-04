@@ -7,14 +7,21 @@ namespace BareunOrder.Feature.Shipping;
 public sealed partial class ShippingRow : ObservableObject
 {
     public const string FixedCourier = "CJ대한통운";
-    public ShippingRow(Order order, Func<int>? available = null)
+    public ShippingRow(Order order, Func<int>? available = null, IShippingReviewStore? reviews = null)
     {
         Order = order;
         _courier = order.Status == OrderStatus.Inspect ? FixedCourier : order.Courier ?? FixedCourier;
         _tracking = order.Tracking ?? "";
         Checklist = new ShippingChecklist(() => order.Status == OrderStatus.Inspect
             && !NeedsReview && TrackingRules.Error(Courier, Tracking) == null
-            && order.BatteryCount > 0 && order.BatteryCount <= (available?.Invoke() ?? int.MaxValue));
+            && order.BatteryCount > 0 && order.BatteryCount <= (available?.Invoke() ?? int.MaxValue),
+            () => order.Status is OrderStatus.Shipping or OrderStatus.Delivered);
+        if (reviews != null)
+        {
+            Checklist.AttachStore(record => reviews.Save(this, record));
+            try { Checklist.Restore(reviews.Load(this)); }
+            catch (Exception) { Checklist.ReportLoadFailure(); }
+        }
         var previous = order.Status;
         order.PropertyChanged += (_, e) =>
         {
@@ -32,7 +39,7 @@ public sealed partial class ShippingRow : ObservableObject
     [NotifyPropertyChangedFor(nameof(TrackingHint), nameof(TrackingError))]
     private string _courier;
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(TrackingError))]
+    [NotifyPropertyChangedFor(nameof(TrackingError), nameof(IsTestTracking))]
     private string _tracking;
     [ObservableProperty] private string _result = "미처리";
     [ObservableProperty] private bool _needsReview;
@@ -40,6 +47,7 @@ public sealed partial class ShippingRow : ObservableObject
     public string TrackingHint => TrackingRules.Hint(Courier);
     public string TrackingError => string.IsNullOrWhiteSpace(Tracking) ? "" : TrackingRules.Error(Courier, Tracking) ?? "";
     public string NormalizedTracking => TrackingRules.Normalize(Tracking);
+    public bool IsTestTracking => DemoTrackingNumbers.IsTestNumber(Tracking);
 
     partial void OnCourierChanged(string? oldValue, string newValue)
     {

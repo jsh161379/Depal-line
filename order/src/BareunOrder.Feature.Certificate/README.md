@@ -37,7 +37,7 @@
 - **조회 대상 (11/20 결정 ⑦⑧⑩ 반영)**:
   - `runs.run_type = 'LINE'` 회차만 집계 (`BENCH_TEST` 제외)
   - `battery_cycles.final_grade = 'A'` 이면서 `b.sorted_destination IS NOT NULL`(실제 배출 완료분)만 집계
-  - `grading_rules`에서 연결 회차(`battery_cycles.rule_id`)의 `rule_version`과 `voltage_and_resistance_thresholds` JSON(`A.v_open_min`, `A.r_int_max`)을 자동 조회 (미연결·권한 없음·JSON 누락 시 최신 유효 기준 → 임시 폴백 `1.50 V` / `1.20 Ω` 순으로 안전 폴백)
+  - `grading_rules`에서 연결 회차(`battery_cycles.rule_id`)의 `rule_version`과 `voltage_and_resistance_thresholds` JSON(`A.v_open_min`, `A.r_int_max`, 있으면 `A.v_load_min`)을 자동 조회 (미연결·권한 없음·JSON 누락 시 최신 유효 기준 → 임시 폴백 `1.50 V` / `0.90 Ω` 순으로 안전 폴백)
 - **고객용 성적서 본문 (화면 카드 · 인쇄/PDF · CSV 공통)**:
   - **기본 정보**: 성적서 번호, 주문번호, 받는 분(`이름 (개인/기업)`), 총 주문 수량, 검사 일시, 검사 회차, **기준 버전(`rule_version`)**, 발급 상태
   - **주문 상품 내역 표**: 상품명 · 팩 구성 · 수량(팩) · 건전지 수 및 합계
@@ -50,11 +50,11 @@
   - 데이터 출처, 적용된 `grading_rules` 기준 상세(`rule_version`·임계값), YOLO 외관 평균 신뢰도(`%`), 카메라 극 방향 상세(`음극 상향/양극 상향`), 누락 건수를 별도 내부 패널에 표시합니다.
 - **종합 판정 문구 통일**: 화면 · 인쇄(PDF) · CSV 모두 **`합격` / `수량 부족` / `불합격` / `미충족`**으로 통일했습니다.
 - **합격 판정 기준** (연결 회차 존재 + A등급 수량 충족 + 판정 항목 모두 적합 시 `합격`):
-  1. 외관 (스크래치·스티커·훼손·부식): 외관 검사 기록 존재 및 불량(`FAIL`)·오류(`ERROR`) `0건`
+  1. 외관 (스크래치·손상·부식, YOLO 측면 불량 클래스 `scratch`·`damage`·`corrosion`): 외관 검사 기록 존재 및 불량(`FAIL`)·오류(`ERROR`) `0건`
   2. 극 방향: 카메라 극 방향 미상(`unknown`) `0건` 및 전기 정극성(`normal`) 전체 일치
   3. 무부하 전압 (평균): DB `grading_rules`의 `A.v_open_min` 이상 *(조회 불가 시 폴백 `1.50 V`)*
-  4. 부하 전압 (평균): **`참고` 항목** (측정값만 표시, 합격 판정에서 제외)
-  5. 내부저항 (평균): DB `grading_rules`의 `A.r_int_max` 이하 *(조회 불가 시 폴백 `1.20 Ω`)*
+  4. 부하 전압 (평균): DB `grading_rules`에 `A.v_load_min`이 있으면 그 값 이상으로 판정, 없으면(예전 기준) **`참고` 항목** *(조회 불가 시 폴백 `1.40 V`로 판정, 12/2 hw-v2.18 기준)*
+  5. 내부저항 (평균): DB `grading_rules`의 `A.r_int_max` 이하 *(조회 불가 시 폴백 `0.90 Ω`)*
   6. 등급 및 검사 수량: 연결 회차 분류 완료 A등급 합계 수량 ≥ 주문 건전지 수량
 
 ### 주문 관리 기간 보고서 (`OrderPeriodReportPrinter`)

@@ -77,9 +77,10 @@ public sealed record CertificateData(
 /// 담당: 유동호 — F6 검사 성적서 및 주문 관리 기간 보고서(일일/주간/월간)
 /// </summary>
 public sealed partial class CertificateViewModel : ObservableObject {
-    // DB grading_rules 조회 불가·미등록 시 사용하는 폴백 기준 (11/20 임시 기준: A 무부하 ≥ 1.50 V · 내부저항 ≤ 1.20 Ω)
+    // DB grading_rules 조회 불가·미등록 시 사용하는 폴백 기준 (12/2 hw-v2.18 기준: A 무부하 ≥ 1.50 V · 내부저항 ≤ 0.90 Ω)
     private const double FallbackAGradeVOpenMin = 1.50;
-    private const double FallbackAGradeRIntMax = 1.20;
+    private const double FallbackAGradeRIntMax = 0.90;
+    private const double FallbackAGradeVLoadMin = 1.40;   // 12/2 hw-v2.18 부하 전압 기준 (DB 조회 불가 시만 사용)
     private const string FallbackRuleVersion = "임시 기준";
 
     private readonly OrderStore _store;
@@ -539,16 +540,24 @@ public sealed partial class CertificateViewModel : ObservableObject {
                 BatteryCount: i.BatteryCount))
             .ToList();
 
-    private static string BuildRuleSourceText(string ruleVersion, double vOpenMin, double rIntMax, bool isFromDb, string? notice) {
+    private static string BuildRuleSourceText(string ruleVersion, double vOpenMin, double rIntMax, double? vLoadMin, bool isFromDb, string? notice) {
+        var load = vLoadMin.HasValue ? $", 부하 ≥ {vLoadMin.Value:0.00} V" : "";
         var prefix = isFromDb
-            ? $"판정 기준: DB grading_rules ({ruleVersion} · 무부하 ≥ {vOpenMin:0.00} V, 내부저항 ≤ {rIntMax:0.00} Ω)"
-            : $"판정 기준: 임시 기본값 ({ruleVersion} · 무부하 ≥ {vOpenMin:0.00} V, 내부저항 ≤ {rIntMax:0.00} Ω)";
+            ? $"판정 기준: DB grading_rules ({ruleVersion} · 무부하 ≥ {vOpenMin:0.00} V, 내부저항 ≤ {rIntMax:0.00} Ω{load})"
+            : $"판정 기준: 임시 기본값 ({ruleVersion} · 무부하 ≥ {vOpenMin:0.00} V, 내부저항 ≤ {rIntMax:0.00} Ω{load})";
         return string.IsNullOrWhiteSpace(notice) ? prefix : $"{prefix} — {notice}";
     }
+
+    // 부하 전압: 기준이 있으면 판정 항목, 없으면(예전 기준) 참고 항목
+    private static CheckRow BuildLoadRow(double? vLoadMin, double? vLoadAvg, string result) =>
+        vLoadMin.HasValue
+            ? new("부하 전압 (평균)", $"{vLoadMin.Value:0.00} V 이상", result, vLoadAvg.HasValue && vLoadAvg.Value >= vLoadMin.Value)
+            : new("부하 전압 (평균)", "참고 측정", result, true, IsReference: true);
 
     private static CertificateData BuildFromDb(Order o, string certNo, CertificateDbSummary s) {
         var vOpenMin = s.RuleVOpenMin ?? FallbackAGradeVOpenMin;
         var rIntMax = s.RuleRIntMax ?? FallbackAGradeRIntMax;
+        var vLoadMin = s.IsRuleFromDb ? s.RuleVLoadMin : FallbackAGradeVLoadMin;
         var ruleVersion = !string.IsNullOrWhiteSpace(s.RuleVersion) ? s.RuleVersion! : FallbackRuleVersion;
 
         if (s.Runs.Count == 0)
@@ -613,10 +622,10 @@ public sealed partial class CertificateViewModel : ObservableObject {
 
         var rows = new List<CheckRow>
         {
-            new("외관 (스크래치·스티커·훼손·부식)", "불량 없음", visualResult, visualOk),
+            new("외관 (스크래치·손상·부식)", "불량 없음", visualResult, visualOk),
             new("극 방향 (외관·전기)", "정극성 / 방향 정상", polarityResult, polarityOk),
             new("무부하 전압 (평균)", $"{vOpenMin:0.00} V 이상", vOpenResult, vOpenOk),
-            new("부하 전압 (평균)", "참고 측정", vLoadResult, true, IsReference: true),
+            BuildLoadRow(vLoadMin, s.VLoadAvg, vLoadResult),
             new("내부저항 (평균)", $"{rIntMax:0.00} Ω 이하", rIntResult, rIntOk),
             new("등급 및 검사 수량", $"A ({o.BatteryCount:N0}개 이상)", gradeText, s.ACount > 0 && qtyOk),
         };
@@ -642,7 +651,7 @@ public sealed partial class CertificateViewModel : ObservableObject {
         var adminInfo = new AdminDetailInfo(
             SourceLabel: $"라인 DB 실측 (LINE 회차 {s.Runs.Count}건 · 분류 완료 A등급 집계)",
             LinkedRunCount: s.Runs.Count,
-            RuleSourceText: BuildRuleSourceText(ruleVersion, vOpenMin, rIntMax, s.IsRuleFromDb, s.RuleNotice),
+            RuleSourceText: BuildRuleSourceText(ruleVersion, vOpenMin, rIntMax, vLoadMin, s.IsRuleFromDb, s.RuleNotice),
             VisualConfidenceText: s.VisualConfidence.HasValue ? $"YOLO 외관 평균 신뢰도 {s.VisualConfidence.Value:P1}" : null,
             CameraPolarityText: camParts.Count > 0 ? $"카메라 극 방향 상세: {string.Join(" · ", camParts)}" : null,
             MissingText: missingText);
@@ -669,13 +678,14 @@ public sealed partial class CertificateViewModel : ObservableObject {
         var rIntMax = s?.RuleRIntMax ?? FallbackAGradeRIntMax;
         var ruleVersion = !string.IsNullOrWhiteSpace(s?.RuleVersion) ? s!.RuleVersion! : FallbackRuleVersion;
         var isFromDb = s?.IsRuleFromDb ?? false;
+        var vLoadMin = isFromDb ? s!.RuleVLoadMin : FallbackAGradeVLoadMin;
 
         var rows = new List<CheckRow>
         {
-            new("외관 (스크래치·스티커·훼손·부식)", "불량 없음", "-", false),
+            new("외관 (스크래치·손상·부식)", "불량 없음", "-", false),
             new("극 방향 (외관·전기)", "정극성 / 방향 정상", "-", false),
             new("무부하 전압 (평균)", $"{vOpenMin:0.00} V 이상", "-", false),
-            new("부하 전압 (평균)", "참고 측정", "-", true, IsReference: true),
+            BuildLoadRow(vLoadMin, null, "-"),
             new("내부저항 (평균)", $"{rIntMax:0.00} Ω 이하", "-", false),
             new("등급 및 검사 수량", $"A ({o.BatteryCount:N0}개 이상)", "-", false),
         };
@@ -694,7 +704,7 @@ public sealed partial class CertificateViewModel : ObservableObject {
             AdminInfo: new AdminDetailInfo(
                 SourceLabel: "연결된 LINE 회차 없음 (order_runs 미등록)",
                 LinkedRunCount: 0,
-                RuleSourceText: BuildRuleSourceText(ruleVersion, vOpenMin, rIntMax, isFromDb, s?.RuleNotice),
+                RuleSourceText: BuildRuleSourceText(ruleVersion, vOpenMin, rIntMax, vLoadMin, isFromDb, s?.RuleNotice),
                 VisualConfidenceText: null,
                 CameraPolarityText: null,
                 MissingText: null),
@@ -711,10 +721,10 @@ public sealed partial class CertificateViewModel : ObservableObject {
 
         var rows = new List<CheckRow>
         {
-            new("외관 (스크래치·스티커·훼손·부식)", "불량 없음", $"{o.BatteryCount}/{o.BatteryCount} 통과", true),
+            new("외관 (스크래치·손상·부식)", "불량 없음", $"{o.BatteryCount}/{o.BatteryCount} 통과", true),
             new("극 방향 (외관·전기)", "정극성 / 방향 정상", $"정상 {o.BatteryCount}/{o.BatteryCount}", true),
             new("무부하 전압 (평균)", $"{FallbackAGradeVOpenMin:0.00} V 이상", $"{vOpen:0.000} V", vOpen >= FallbackAGradeVOpenMin),
-            new("부하 전압 (평균)", "참고 측정", $"{vLoad:0.000} V", true, IsReference: true),
+            BuildLoadRow(FallbackAGradeVLoadMin, vLoad, $"{vLoad:0.000} V"),
             new("내부저항 (평균)", $"{FallbackAGradeRIntMax:0.00} Ω 이하", $"{rInt:0.000} Ω", rInt <= FallbackAGradeRIntMax),
             new("등급 및 검사 수량", $"A ({o.BatteryCount:N0}개 이상)", $"A ({o.BatteryCount:N0}개 / 주문 {o.BatteryCount:N0}개)", true),
         };
@@ -734,7 +744,7 @@ public sealed partial class CertificateViewModel : ObservableObject {
             AdminInfo: new AdminDetailInfo(
                 SourceLabel: "예시 데이터 (Fake 모드 또는 DB 미연결)",
                 LinkedRunCount: 0,
-                RuleSourceText: BuildRuleSourceText(FallbackRuleVersion, FallbackAGradeVOpenMin, FallbackAGradeRIntMax, isFromDb: false, notice: null),
+                RuleSourceText: BuildRuleSourceText(FallbackRuleVersion, FallbackAGradeVOpenMin, FallbackAGradeRIntMax, FallbackAGradeVLoadMin, isFromDb: false, notice: null),
                 VisualConfidenceText: null,
                 CameraPolarityText: null,
                 MissingText: null),

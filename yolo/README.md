@@ -37,7 +37,7 @@ python -m pip install -r requirements.txt
 ## 모델 넣기
 1. 학습 결과 `best.pt`를 `models\top_best.pt`로 복사
 2. `yolo_vision.py` 맨 위 `CAMERAS`의 top을 `{"source": 0, "model": r"models\top_best.pt"}`로 (카메라 번호는 `--check`로 확인)
-3. 앞·뒤는 YOLO11n 모델 `models/side_best.pt`를 공유한다. 서버 PC에서 확인한 카메라 번호를 `front`와 `back`의 `source`에 각각 넣고 `--check`를 실행한다. `source`가 `None`인 측면 카메라는 모델을 로드하지 않는다. `models/side_best_backup_yolo11s.pt`는 백업이다.
+3. 앞·뒤는 YOLO11n 모델 `models/side_best.pt`를 공유한다. SC-200 모드(서버 PC)에서는 `SC200_USB_LOCATIONS`로 카메라를 자동으로 찾으므로 `source`를 넣지 않는다 (아래 "SC-200 백엔드와 화면 확인"). 그 밖의 PC에서는 확인한 카메라 번호를 `front`와 `back`의 `source`에 넣고 `--check`를 실행한다. `source`가 `None`인 측면 카메라는 모델을 로드하지 않는다. `models/side_best_backup_yolo11s.pt`는 백업이다.
 
 **클래스 이름 약속**
 - 위(top): `minus_up`, `plus_up` (박스 = 위에서 보이는 건전지 윗면)
@@ -83,6 +83,14 @@ python eval_top.py --model models\top_best.pt --data D:\top_test
 | `MIN_GAP_SEC` | 1.0 | 이 시간 안의 두 번째 통과는 같은 퍽으로 보고 버림 |
 | `TOP_CONF` / `SIDE_CONF` / `DEFECT_CONF` | 0.50 / 0.50 / 0.45 | 위 카메라 극 방향, 앞·뒤 건전지, 불량 후보로 인정할 신뢰도 |
 | `CAM_DELAY_SEC` | 0 | 기준선 통과 뒤 그 카메라를 찍기까지 (카메라끼리 위치가 다를 때) |
+
+## 측면 실물 시험 결과 (12/3, 서버 PC)
+- 카메라: USB 위치로 3대 자동 인식 (상단 0 / 오른쪽 1 / 왼쪽 2), 3대 모두 640×480, 프리셋 적용 확인. 앞(왼쪽) 카메라 좌우 반전
+- 기준선: 앞 카메라 x=0.5, 방향 +1 → 건전지 1개당 판정 1회, 중복 없음
+- 실제 컨베이어 13회: 정상 3/3, 스크래치 3/3, 손상 3/3, 부식 4/4 (오판정 0). 흠 프레임: 정상 0, 스크래치·손상 6, 부식 3~6
+- 처리 시간: 건전지 1개당 0.52~1.08초. 설정값 변경 없음 (`LINE_DIR` +1, `MIN_GAP_SEC` 1.0, `DEFECT_CONF` 0.45, `DEFECT_MIN_FRAMES` 2)
+- 저장된 측면 사진 26장을 `side_best.pt`로 다시 판정해 같은 결과 확인. 부식이 한쪽 면에만 작게 있으면 한 카메라에서만 잡힐 수 있음 (seq 11)
+- `SIDE_POSITION_GAP_SEC`(측면 2장 촬영)는 측정하지 않음
 
 ## 실패 처리
 - 카메라 한 대라도 화면이 안 옴 → `status: failed`, `error: camera_error` (서버는 재분류)

@@ -16,7 +16,7 @@ public sealed record ShippingDocumentData(string No, DateTime ReceivedAt, string
         ShippingReviewRecord.From(row.Checklist));
 }
 
-/// <summary>출고 지시서·거래명세서 A4 미리보기와 Windows 인쇄. PDF 프린터도 동일하게 사용한다.</summary>
+/// <summary>출고 지시서·거래명세서 미리보기, 인쇄, PDF·엑셀 저장.</summary>
 public static class ShippingDocuments
 {
     public static void Preview(IReadOnlyList<ShippingRow> rows, bool statement, string staff, bool demo)
@@ -44,9 +44,32 @@ public static class ShippingDocuments
             }
             catch (Exception ex) { MessageBox.Show(window, "인쇄하지 못했습니다. " + ex.Message, title); }
         }
+        void Save(bool excel)
+        {
+            var extension = excel ? ".xlsx" : ".pdf";
+            var dialog = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = excel ? "엑셀 저장" : "PDF 저장", DefaultExt = extension,
+                Filter = excel ? "Excel 통합 문서 (*.xlsx)|*.xlsx" : "PDF 문서 (*.pdf)|*.pdf",
+                FileName = $"{title}_{(rows.Count == 1 ? rows[0].Order.No : rows.Count + "건")}_{when:yyyyMMdd_HHmm}{extension}",
+                AddExtension = true, OverwritePrompt = true, RestoreDirectory = true,
+            };
+            if (dialog.ShowDialog(window) != true) return;
+            try
+            {
+                var data = rows.Select(ShippingDocumentData.From).ToArray();
+                ShippingDocumentExport.SaveAtomically(dialog.FileName, path =>
+                {
+                    if (excel) ShippingExcelExport.Save(path, data, statement, staff, when);
+                    else ShippingDocumentExport.SavePdf(Build(data, statement, staff, demo, when), path);
+                });
+                MessageBox.Show(window, "저장했습니다.", title, MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex) { MessageBox.Show(window, "저장하지 못했습니다. " + ex.Message, title); }
+        }
         window.Content = statement
-            ? new ShippingDocumentPreview(BuildPreview(rows.Select(ShippingDocumentData.From).ToArray(), true, staff, demo, when), Print, rows.Count)
-            : new ShippingInstructionReview(rows, staff, demo, Print, window.Close, when);
+            ? new ShippingDocumentPreview(BuildPreview(rows.Select(ShippingDocumentData.From).ToArray(), true, staff, demo, when), Print, rows.Count, () => Save(false), () => Save(true))
+            : new ShippingInstructionReview(rows, staff, demo, Print, window.Close, when, () => Save(false), () => Save(true));
         window.ShowDialog();
     }
 
@@ -61,7 +84,8 @@ public static class ShippingDocuments
             foreach (var paragraph in sections[i].Blocks.OfType<Paragraph>().ToArray())
             {
                 var text = new TextRange(paragraph.ContentStart, paragraph.ContentEnd).Text;
-                if (text.StartsWith("확인 항목") || text.StartsWith("출고 담당") || text.StartsWith("출고 지시서 확인"))
+                if (text.StartsWith("확인 항목") || text.StartsWith("출고 담당") || text.StartsWith("출고 지시서 확인")
+                    || text.StartsWith("출고 완료 · 확인 기록 없음"))
                     sections[i].Blocks.Remove(paragraph);
             }
             sections[i].Blocks.Add(new BlockUIContainer(new ShippingChecklistPanel(rows[i], staff, () =>
@@ -121,7 +145,6 @@ public static class ShippingDocuments
             section.Blocks.Add(new Paragraph(new Run(statement ? "거래명세서" : "출고 지시서"))
             { FontSize = 26, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 8) });
             section.Blocks.Add(P($"바른전지  |  발행 {date:yyyy-MM-dd HH:mm}  |  담당 {staff}"));
-            if (demo) section.Blocks.Add(P("연습 출력 · 예시 주문", true));
             section.Blocks.Add(P($"주문번호  {order.No}", true));
             section.Blocks.Add(P($"접수  {order.ReceivedAt:yyyy-MM-dd HH:mm}  |  상태  {order.Status}"));
             section.Blocks.Add(P($"받는 분  {order.Name}  |  연락처  {order.Phone}"));
@@ -144,10 +167,16 @@ public static class ShippingDocuments
             if (!statement)
             {
                 var review = order.Review;
+                var missingHistory = (order.Status is "배송 중" or "배송 완료") && review?.IsComplete != true;
+                if (missingHistory)
+                    section.Blocks.Add(P("출고 완료 · 확인 기록 없음", true));
+                else
+                {
                 section.Blocks.Add(P($"확인 항목  상품·수량 [{(review?.Product == true ? "완료" : "미확인")}]  포장 [{(review?.Packaging == true ? "완료" : "미확인")}]  송장·배송지 [{(review?.Destination == true ? "완료" : "미확인")}]"));
                 section.Blocks.Add(P(review?.IsComplete == true
                     ? $"출고 지시서 확인 완료  {review.By} · {review.At:yyyy-MM-dd HH:mm}"
                     : "출고 지시서 확인 미완료", true));
+                }
             }
             section.Blocks.Add(P("출고 담당 ____________________    확인 ____________________"));
             document.Blocks.Add(section);
