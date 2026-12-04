@@ -31,7 +31,7 @@
                     <DataGridTextColumn Header="시각" Binding="{Binding Time}" Width="70" ElementStyle="{StaticResource NumCell}"/>
                     <DataGridTextColumn Header="번호" Binding="{Binding BatteryId}" Width="45" ElementStyle="{StaticResource NumCell}"/>
                     <DataGridTextColumn Header="칸" Binding="{Binding Cell}" Width="35" ElementStyle="{StaticResource NumCell}"/>
-                    <DataGridTemplateColumn Header="등급" Width="70">
+                    <DataGridTemplateColumn Header="등급" Width="88">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <Border Style="{StaticResource GradeTag}" Background="{Binding Grade, Converter={StaticResource GradeToBrush}}">
@@ -40,7 +40,7 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTextColumn Header="외관" Binding="{Binding VisionText}" Width="110"/>
+                    <DataGridTextColumn Header="외관" Binding="{Binding VisionText}" Width="150"/>
                     <DataGridTextColumn Header="극 방향" Binding="{Binding PolarityText}" Width="65"/>
                     <DataGridTextColumn Header="무부하 V" Binding="{Binding VOpenText}" Width="70" ElementStyle="{StaticResource NumCell}"/>
                     <DataGridTextColumn Header="부하 V" Binding="{Binding VLoadText}" Width="65" ElementStyle="{StaticResource NumCell}"/>
