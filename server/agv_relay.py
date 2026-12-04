@@ -1,4 +1,8 @@
 """
+# agv_relay_v5 (agv_relay_v4 대신): AGV의 장애물 메시지 {"t":"obstacle","on":1/0}을 server/events로 전달 (device "agv")
+#   감지 WARN "장애물 감지로 AGV 정지", 해제 INFO "AGV 장애물 해제". 상태가 바뀔 때만 발행 (같은 값이 또 오면 무시)
+#   장애물로 멈춘 채 estop·실패로 동작이 끝나면(AGV가 done을 보냄) AGV가 정지 상태를 스스로 풀므로 해제로 봄
+#   회차 번호는 server/line에서 가져오고, 회차가 없으면 중계 시작 때 만든 번호를 씀 (컨트롤러와 같은 방식)
 # agv_relay_v4 (agv_relay_v3 대신): AGV를 껐다 켜면(EN 리셋) 블루투스 포트가 죽은 채 남아 "쓰기 실패"만 반복되던 문제 →
 #   하트비트가 5초 넘게 안 오거나 쓰기가 2번 연속 실패하면 포트를 닫고 다시 엶 (자동 재연결)
 # v3: 하트비트의 "state"를 덮어쓰지 않고 "agv_state"로 보냄
@@ -61,7 +65,7 @@ import time
 
 import aiomqtt
 
-from line_common import heartbeat_loop, now_str, run_main, to_text
+from line_common import event_body, heartbeat_loop, make_run_id, now_str, run_main, to_text
 
 ACTIONS = ("go", "return", "estop", "reset")
 
@@ -115,6 +119,9 @@ class AgvRelay:
         self.last_res: dict[str, str] = {}           # cmd_id → 마지막 응답 (같은 명령이 또 오면 다시 보냄)
         self.running: set[str] = set()               # 처리 중인 cmd_id
         self.moving_cmd = None                       # 실행 중인 go/return의 cmd_id (한 번에 하나)
+        self.run_id = None                           # v5: server/line의 진행 중 회차 번호
+        self.boot_id = make_run_id()                 # v5: 회차 밖 이벤트용 번호 (컨트롤러의 boot_id와 같은 용도)
+        self.obstacle = None                         # v5: 마지막으로 알린 장애물 상태 (None = 모름)
 
     # ---------- 블루투스 ----------
     def link_ok(self):
@@ -187,6 +194,15 @@ class AgvRelay:
                 self.last_res.pop(next(iter(self.last_res)))
         await self.pub(f"res/{NAME}", body)
         log(f"res {status}" + (f" ({error})" if error else "") + f"  [{cmd_id[:8]}]")
+
+    async def set_obstacle(self, on: bool):
+        """v5: 장애물 상태가 바뀔 때만 server/events 발행"""
+        if on == self.obstacle:
+            return
+        self.obstacle = on
+        level, msg = ("WARN", "장애물 감지로 AGV 정지") if on else ("INFO", "AGV 장애물 해제")
+        await self.pub("server/events", event_body(self.run_id or self.boot_id, NAME, level, msg))
+        log(f"server/events {level} {msg}")
 
     def info(self):
         ok = self.link_ok()
@@ -283,6 +299,10 @@ class AgvRelay:
             fut = (self.acks if t == "ack" else self.dones).get(m.get("id"))
             if fut and not fut.done():
                 fut.set_result(m)
+            if t == "done" and self.obstacle:       # v5: 동작이 끝나면 AGV가 장애물 정지를 풀어 버림
+                await self.set_obstacle(False)
+        elif t == "obstacle":                       # v5
+            await self.set_obstacle(bool(m.get("on")))
         else:
             log(f"알 수 없는 종류 t={t!r}: {line[:80]}")
 
@@ -304,6 +324,11 @@ class AgvRelay:
 
     async def receive(self):
         async for m in self.client.messages:
+            if m.topic.value == "server/line":       # v5: 회차 번호만 가져옴
+                with contextlib.suppress(ValueError, AttributeError):
+                    line = json.loads(to_text(m.payload))
+                    self.run_id = line.get("run_id") if line.get("mode") not in (None, "idle") else None
+                continue
             if m.topic.value != f"cmd/{NAME}":
                 continue
             try:
@@ -332,6 +357,7 @@ class AgvRelay:
                     self.client = c
                     await c.publish(status_topic, "online", qos=1, retain=True)
                     await c.subscribe(f"cmd/{NAME}", qos=1)
+                    await c.subscribe("server/line", qos=1)   # v5: 회차 번호
                     log(f"브로커 연결됨 ({self.host}:{self.port})")
                     try:
                         async with asyncio.TaskGroup() as tg:
