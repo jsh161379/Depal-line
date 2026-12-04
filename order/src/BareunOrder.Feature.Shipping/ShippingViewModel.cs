@@ -38,6 +38,8 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
         Pending = new ListCollectionView(_rows) { Filter = r => ((ShippingRow)r).Order.Status == OrderStatus.Inspect };
         Pending.SortDescriptions.Add(new SortDescription("Order.ReceivedAt", ListSortDirection.Ascending));
         OnTheWay = new ListCollectionView(_rows) { Filter = r => ((ShippingRow)r).Order.Status == OrderStatus.Shipping };
+        Delivered = new ListCollectionView(_rows) { Filter = r => ((ShippingRow)r).Order.Status == OrderStatus.Delivered };
+        Delivered.SortDescriptions.Add(new SortDescription("Order.ReceivedAt", ListSortDirection.Descending));
         store.Changed += Refresh;
         store.PropertyChanged += (_, e) =>
         {
@@ -58,6 +60,7 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
 
     public ListCollectionView Pending { get; }
     public ListCollectionView OnTheWay { get; }
+    public ListCollectionView Delivered { get; }
     public string CourierName => ShippingRow.FixedCourier;
     public int BadgeCount => Pending.Count;
     public int PendingCount => Pending.Count;
@@ -124,7 +127,7 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
             : value.Order.Status == OrderStatus.Inspect ? !value.Checklist.IsComplete
                 ? "출고 지시서를 열어 상품·수량, 포장 상태, 송장·배송지를 체크하고 ‘확인 완료’를 눌러 주세요."
                 : "출고 지시서 확인을 마쳤습니다. 물량을 확인하고 출고하세요."
-            : "배송 중인 주문입니다. 출고 지시서·거래명세서를 다시 인쇄할 수 있습니다.";
+            : $"{value.Order.StatusText} 주문입니다. 출고 지시서·거래명세서를 다시 열거나 저장할 수 있습니다.";
     }
     private bool CanShip() => !IsBusy && CanUseLiveSupply && Selected is { NeedsReview: false } r && r.Checklist.IsComplete
         && r.Order.Status == OrderStatus.Inspect && r.Order.BatteryCount > 0 && r.Order.BatteryCount <= LineReadyA
@@ -352,6 +355,7 @@ public sealed partial class ShippingViewModel : ObservableObject, IHasBadge
         foreach (var row in _rows.Where(r => r.Order.Status != OrderStatus.Inspect)) row.IsChecked = false;
         Pending.Refresh();
         OnTheWay.Refresh();
+        Delivered.Refresh();
         NotifySummary();
     }
     private void RowChanged(object? sender, PropertyChangedEventArgs e)

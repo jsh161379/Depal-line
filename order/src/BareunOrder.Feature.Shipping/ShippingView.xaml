@@ -91,6 +91,19 @@
        </StackPanel></DataTemplate></ListBox.ItemTemplate>
       </ListBox>
      </TabItem>
+     <TabItem Header="배송 완료"><Grid>
+      <ListBox ItemsSource="{Binding Delivered}" Style="{StaticResource PlainList}" SelectionChanged="OnOrderSelectionChanged">
+       <ListBox.ItemTemplate><DataTemplate><StackPanel Margin="0,9">
+        <TextBlock Text="{Binding Order.No}" FontFamily="{StaticResource Mono}" FontWeight="SemiBold" FontSize="14"/>
+        <WrapPanel Margin="0,4,0,0">
+         <TextBlock Text="{Binding Order.Name}" Margin="0,0,10,0"/>
+         <TextBlock Text="{Binding Order.ReceivedAt, StringFormat={}{0:yyyy-MM-dd HH:mm}}" Style="{StaticResource Caption}"/>
+        </WrapPanel>
+        <TextBlock Foreground="{StaticResource Ink2}" Margin="0,4,0,0"><Run Text="{Binding Order.Courier, Mode=OneWay}"/><Run Text=" · "/><Run Text="{Binding Order.Tracking, Mode=OneWay}"/></TextBlock>
+       </StackPanel></DataTemplate></ListBox.ItemTemplate>
+      </ListBox>
+      <TextBlock Text="조회된 배송 완료 주문이 없습니다" Foreground="{StaticResource Ink3}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Delivered.IsEmpty, Converter={StaticResource BoolToVis}}"/>
+     </Grid></TabItem>
     </TabControl>
    </DockPanel></Border>
    <Border Grid.Column="2" Style="{StaticResource Card}"><DockPanel>

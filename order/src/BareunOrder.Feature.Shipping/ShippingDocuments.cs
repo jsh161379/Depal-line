@@ -149,7 +149,7 @@ public static class ShippingDocuments
             section.Blocks.Add(P($"접수  {order.ReceivedAt:yyyy-MM-dd HH:mm}  |  상태  {order.Status}"));
             section.Blocks.Add(P($"받는 분  {order.Name}  |  연락처  {order.Phone}"));
             section.Blocks.Add(P($"배송지  {order.Address}"));
-            section.Blocks.Add(P($"택배사  {order.Courier}  |  송장  {(string.IsNullOrEmpty(order.Tracking) ? "미입력" : order.Tracking)}"));
+            section.Blocks.Add(P($"택배사  {order.Courier}  |  송장 번호  {(string.IsNullOrEmpty(order.Tracking) ? "미입력" : order.Tracking)}"));
             if (!string.IsNullOrWhiteSpace(order.Memo)) section.Blocks.Add(P($"요청 사항  {order.Memo}"));
 
             var table = new Table { CellSpacing = 0, Margin = new Thickness(0, 16, 0, 12) };
