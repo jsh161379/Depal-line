@@ -1,0 +1,11 @@
+{
+  "ExpandedNodes": [
+    "",
+    "\\admin",
+    "\\admin\\src",
+    "\\admin\\src\\DepalAdmin.Core",
+    "\\admin\\src\\DepalAdmin.Core\\Settings"
+  ],
+  "SelectedNode": "\\admin\\src\\DepalAdmin.Core\\Settings\\AppSettings.cs",
+  "PreviewInSolutionExplorer": false
+}
