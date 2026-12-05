@@ -67,7 +67,10 @@
                         <WrapPanel>
                             <Button Content="비밀번호 초기화" Command="{Binding ResetPasswordCommand}" Style="{StaticResource Cmd}" Margin="0,0,6,6"/>
                             <Button Content="사용 중지 / 다시 사용" Command="{Binding ToggleDisabledCommand}" Style="{StaticResource Cmd}" Margin="0,0,6,6"/>
-                            <Button Content="삭제" Command="{Binding DeleteCommand}" Style="{StaticResource Cmd}" Margin="0,0,6,6"/>
+                            <Button Content="삭제" Command="{Binding DeleteCommand}" Style="{StaticResource Cmd}" Margin="0,0,6,6"
+                                    ToolTip="서버 DB 계정은 지우지 않고 사용 중지합니다"/>
+                            <Button Content="목록 새로 읽기" Command="{Binding ReloadCommand}" Style="{StaticResource Cmd}" Margin="0,0,6,6"
+                                    ToolTip="다른 PC에서 바꾼 계정을 다시 읽어 옵니다"/>
                         </WrapPanel>
                     </StackPanel>
                 </HeaderedContentControl>
