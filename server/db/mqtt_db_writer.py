@@ -35,6 +35,10 @@ INQUIRY_ANSWER = "inquiry/answer/+"  # retained; the last level is the inquiry n
 HANDOVER_NOTE = "handover/note"
 HANDOVER_READ = "handover/read"
 HANDOVER_TABLES = ("handover_notes", "handover_reads")
+# Accounts (2026-12-05): the admin and order programs publish account changes; only this program writes them.
+ACCOUNTS = "admin/accounts"
+ACCOUNT_TABLE = "depaladmin_users"
+ADMIN_ROLE = 2
 # Subscribed by the first 11-17 draft. A persistent session would keep them, so they are dropped on connect.
 LEGACY_ORDER_TOPICS = ("order/new", "inquiry/new", "inquiry/answer")
 ORDER_TABLES = ("orders", "order_items", "order_status_log", "order_runs", "stock", "stock_log", "inquiries")
@@ -302,6 +306,47 @@ class HandoverRead(BaseModel):
     ts: Timestamp
 
 
+LoginId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_]{3,32}$")]  # the admin program's ID rule
+PasswordHash = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9+/]{43}=$")]  # PBKDF2-SHA256, 32 bytes, Base64
+PasswordSalt = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9+/]{22}==$")]  # 16 bytes, Base64
+ACCOUNT_FIELDS = {  # op -> (required, allowed) optional fields
+    "create": ({"name", "role", "password_hash", "salt", "must_change_password"},) * 2,
+    "update": (set(), {"name", "role"}),
+    "password": ({"password_hash", "salt", "must_change_password"},) * 2,
+    "disable": (set(), set()),
+    "enable": (set(), set()),
+    "login": (set(), set()),
+}
+
+
+class AccountChange(BaseModel):
+    """admin/accounts. Never carries a password, only its hash and salt; never stored in communication_logs."""
+    model_config = {"extra": "forbid"}  # an unknown field is more likely a mistake than a newer sender
+    event_id: EventId
+    ts: Timestamp
+    op: Literal["create", "update", "password", "disable", "enable", "login"]
+    id: LoginId  # the account changed
+    by: LoginId  # the signed-in account asking for it; checked against the stored roles
+    app: Literal["admin", "order"]
+    name: Annotated[str, StringConstraints(min_length=1, max_length=50)] | None = None
+    role: Literal[0, 1, 2] | None = None
+    password_hash: PasswordHash | None = None
+    salt: PasswordSalt | None = None
+    must_change_password: bool | None = None
+
+    @model_validator(mode="after")
+    def fields_match_op(self):
+        required, allowed = ACCOUNT_FIELDS[self.op]
+        given = {name for name in ACCOUNT_FIELDS["create"][0] if getattr(self, name) is not None}
+        if missing := required - given:
+            raise ValueError(f"{self.op} needs {', '.join(sorted(missing))}")
+        if extra := given - allowed:
+            raise ValueError(f"{self.op} does not take {', '.join(sorted(extra))}")
+        if self.op == "update" and not given:
+            raise ValueError("update needs name or role")
+        return self
+
+
 class Rejected(ValueError):
     """A well-formed message that the stored data does not allow (for example an unknown order)."""
 
@@ -325,7 +370,10 @@ HANDOVER_MODELS = {
     HANDOVER_NOTE: HandoverNote,
     HANDOVER_READ: HandoverRead,
 }
-MESSAGE_MODELS = {**LINE_MODELS, **ORDER_MODELS, **HANDOVER_MODELS}
+ACCOUNT_MODELS = {
+    ACCOUNTS: AccountChange,
+}
+MESSAGE_MODELS = {**LINE_MODELS, **ORDER_MODELS, **HANDOVER_MODELS, **ACCOUNT_MODELS}
 
 
 def topic_matches(subscription, topic):
@@ -355,6 +403,8 @@ def parse_message(topic, payload):
 
 def message_label(message):
     """Short identifier for log lines."""
+    if isinstance(message, AccountChange):  # never the hash or salt
+        return f"{message.op} {message.id} by {message.by}"
     for field in ("run_id", "rule_version", "no", "order_no", "note_id", "product_id", "reading_id", "event_id"):
         value = getattr(message, field, None)
         if value:
@@ -724,6 +774,102 @@ HANDOVER_WRITERS = {
 }
 
 
+def same_account(a, b):
+    return a.lower() == b.lower()  # depaladmin_users.id is ascii_general_ci
+
+
+def find_account(cursor, account_id):
+    """(role, disabled, updated_at) or None."""
+    cursor.execute("SELECT role, disabled, updated_at FROM depaladmin_users WHERE id = %s FOR UPDATE", (account_id,))
+    row = cursor.fetchone()
+    return None if row is None else (int(row[0]), bool(row[1]), row[2])
+
+
+def active_admin_count(cursor):
+    cursor.execute("SELECT COUNT(*) FROM depaladmin_users WHERE role = %s AND disabled = 0", (ADMIN_ROLE,))
+    return int(cursor.fetchone()[0])
+
+
+def require_admin(actor, change):
+    if actor is None or actor[1] or actor[0] != ADMIN_ROLE:
+        raise Rejected(f"not allowed: {change.by} is not an active admin ({change.op} {change.id})")
+
+
+def save_account_change(cursor, change):
+    """Apply one admin/accounts message. The roles checked here stop mistakes and casual misuse; a forged `by`
+    can only be stopped by Mosquitto ACLs (protocol 5장), because MQTT here has no sign-in."""
+    target = find_account(cursor, change.id)
+    actor = target if same_account(change.by, change.id) else find_account(cursor, change.by)
+
+    if change.op == "create":
+        if target is not None:
+            return False  # already there: a redelivery, or an ID taken by another PC first
+        if not (change.role == ADMIN_ROLE and active_admin_count(cursor) == 0):  # first admin needs no `by`
+            require_admin(actor, change)
+        cursor.execute("""
+            INSERT INTO depaladmin_users (id, display_name, role, password_hash, salt, must_change_password,
+                                          disabled, created_at, last_login_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, 0, %s, NULL, %s)
+            """, (change.id, change.name, change.role, change.password_hash, change.salt,
+                  int(change.must_change_password), change.ts, change.ts))
+        return True
+
+    if target is None:
+        raise Rejected(f"unknown account {change.id}")
+    role, disabled, updated_at = target
+
+    if change.op == "login":
+        if not same_account(change.by, change.id):
+            raise Rejected(f"not allowed: {change.by} reported a login for {change.id}")
+        if disabled:
+            raise Rejected(f"account {change.id} is disabled")
+        cursor.execute("SELECT last_login_at FROM depaladmin_users WHERE id = %s", (change.id,))
+        last_login = cursor.fetchone()[0]
+        if last_login is not None and change.ts <= last_login:
+            return False  # an older or repeated login changes nothing
+        cursor.execute("UPDATE depaladmin_users SET last_login_at = %s WHERE id = %s", (change.ts, change.id))
+        return True
+
+    if updated_at is not None and change.ts <= updated_at:
+        if change.ts == updated_at:
+            return False  # the same change again (QoS 1 redelivery)
+        raise Rejected(f"{change.id} changed at {updated_at}, after this message ({change.ts})")
+
+    if change.op == "password":
+        if same_account(change.by, change.id) and change.must_change_password is False:
+            if disabled:
+                raise Rejected(f"account {change.id} is disabled")
+        else:
+            require_admin(actor, change)  # an admin resetting someone's password
+        cursor.execute("""
+            UPDATE depaladmin_users SET password_hash = %s, salt = %s, must_change_password = %s, updated_at = %s
+            WHERE id = %s
+            """, (change.password_hash, change.salt, int(change.must_change_password), change.ts, change.id))
+        return True
+
+    require_admin(actor, change)
+    last_admin = role == ADMIN_ROLE and not disabled and active_admin_count(cursor) <= 1
+    if change.op == "update":
+        if last_admin and change.role not in (None, ADMIN_ROLE):
+            raise Rejected(f"{change.id} is the last active admin")
+        cursor.execute("""
+            UPDATE depaladmin_users SET display_name = COALESCE(%s, display_name), role = COALESCE(%s, role),
+                   updated_at = %s
+            WHERE id = %s
+            """, (change.name, change.role, change.ts, change.id))
+    elif change.op == "disable":
+        if same_account(change.by, change.id):
+            raise Rejected(f"not allowed: {change.by} cannot disable their own account")
+        if last_admin:
+            raise Rejected(f"{change.id} is the last active admin")
+        cursor.execute("UPDATE depaladmin_users SET disabled = 1, updated_at = %s WHERE id = %s",
+                       (change.ts, change.id))
+    else:  # enable
+        cursor.execute("UPDATE depaladmin_users SET disabled = 0, updated_at = %s WHERE id = %s",
+                       (change.ts, change.id))
+    return True
+
+
 ORDER_WRITERS = {
     OrderAccepted: insert_order,
     OrderStatusChange: update_order_status,
@@ -750,6 +896,8 @@ def save_message(connection, message, started_at, has_camera=False, has_customer
                 inserted = ORDER_WRITERS[type(message)](cursor, message)
             elif type(message) in HANDOVER_WRITERS:
                 inserted = HANDOVER_WRITERS[type(message)](cursor, message)
+            elif isinstance(message, AccountChange):
+                inserted = save_account_change(cursor, message)
             else:
                 inserted = insert_line_message(cursor, message, started_at, has_camera)
     except Rejected:
@@ -828,6 +976,7 @@ class Database:
         # Assume the order and handover tables exist until a connection shows otherwise.
         self.has_orders = True
         self.has_handover = True
+        self.has_accounts = True
 
     def connect(self):
         if self.connection is not None and self.connection.is_connected():
@@ -845,7 +994,8 @@ class Database:
                 WHERE TABLE_SCHEMA = %s AND (
                     (TABLE_NAME = 'visual_defects' AND COLUMN_NAME = 'camera') OR
                     (TABLE_NAME = 'communication_logs' AND COLUMN_NAME = 'message_kind') OR
-                    (TABLE_NAME = 'orders' AND COLUMN_NAME IN ('customer_type', 'age_group', 'region')))
+                    (TABLE_NAME = 'orders' AND COLUMN_NAME IN ('customer_type', 'age_group', 'region')) OR
+                    (TABLE_NAME = 'depaladmin_users' AND COLUMN_NAME = 'updated_at'))
                 """, (self.options["database"],))
             rows = [tuple(value.decode() if isinstance(value, (bytes, bytearray)) else value for value in row)
                     for row in cursor.fetchall()]
@@ -868,6 +1018,10 @@ class Database:
         if missing_handover:
             logging.warning("Handover tables missing (%s); handover topics will not be subscribed",
                             ", ".join(missing_handover))
+        # depaladmin_users.updated_at added on 2026-12-05 (DB_변경_2026-12-05_계정.sql).
+        self.has_accounts = any(table == ACCOUNT_TABLE and column == "updated_at" for table, column, _ in rows)
+        if not self.has_accounts:
+            logging.warning("depaladmin_users.updated_at is missing; %s will not be subscribed", ACCOUNTS)
         self.has_camera = any(column == "camera" for _, column, _ in rows)
         # Customer info columns added on 2026-11-20 (DB_변경_2026-11-20_고객정보.sql).
         self.has_customer_info = {"customer_type", "age_group", "region"} <= {column for _, column, _ in rows}
@@ -893,7 +1047,8 @@ class Database:
 def subscribed_topics(db):
     order_topics = tuple(ORDER_MODELS) if db.has_orders else ()
     handover_topics = tuple(HANDOVER_MODELS) if db.has_handover else ()
-    return (*LINE_MODELS, *order_topics, *handover_topics, *COMMUNICATION_TOPICS)
+    account_topics = tuple(ACCOUNT_MODELS) if db.has_accounts else ()
+    return (*LINE_MODELS, *order_topics, *handover_topics, *account_topics, *COMMUNICATION_TOPICS)
 
 
 def on_connect(client, db, flags, reason_code, properties):
@@ -906,7 +1061,7 @@ def on_connect(client, db, flags, reason_code, properties):
         logging.warning("MySQL not reachable yet (%s); subscribing to every topic", error)
     # A persistent session keeps old subscriptions, so drop the ones this version does not want.
     unwanted = [*LEGACY_ORDER_TOPICS, *([] if db.has_orders else ORDER_MODELS),
-                *([] if db.has_handover else HANDOVER_MODELS)]
+                *([] if db.has_handover else HANDOVER_MODELS), *([] if db.has_accounts else ACCOUNT_MODELS)]
     client.unsubscribe(unwanted)
     client.subscribe([(topic, 1) for topic in subscribed_topics(db)])
 
@@ -925,7 +1080,8 @@ def on_message(client, db, received):
             message, started_at = parse_message(received.topic, received.payload)
         connection = db.connect()
         if is_structured_message and ((type(message) in ORDER_WRITERS and not db.has_orders)
-                                      or (type(message) in HANDOVER_WRITERS and not db.has_handover)):
+                                      or (type(message) in HANDOVER_WRITERS and not db.has_handover)
+                                      or (isinstance(message, AccountChange) and not db.has_accounts)):
             # Delivered before the unsubscribe took effect; the tables are not there to hold it.
             logging.warning("Dropped %s: its tables are missing", received.topic)
         elif is_structured_message:
