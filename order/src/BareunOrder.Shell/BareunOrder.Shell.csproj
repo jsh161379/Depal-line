@@ -25,6 +25,8 @@
     <ProjectReference Include="..\BareunOrder.Feature.Customers\BareunOrder.Feature.Customers.csproj" />
     <ProjectReference Include="..\BareunOrder.Feature.Certificate\BareunOrder.Feature.Certificate.csproj" />
     <ProjectReference Include="..\BareunOrder.Feature.Messages\BareunOrder.Feature.Messages.csproj" />
+    <!-- 로그인 (관리자 프로그램과 같은 계정) -->
+    <ProjectReference Include="..\BareunOrder.Feature.Auth\BareunOrder.Feature.Auth.csproj" />
   </ItemGroup>
 
   <ItemGroup>

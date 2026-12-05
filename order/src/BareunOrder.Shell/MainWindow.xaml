@@ -170,6 +170,13 @@
                     <TextBlock Text="담당" Foreground="#9AA4B5" FontSize="12" VerticalAlignment="Center" />
                     <TextBlock Text="{Binding Operator}" Foreground="White" FontSize="14" FontWeight="SemiBold"
                                Margin="8,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding OperatorDetail}" Foreground="#9AA4B5" FontSize="11"
+                               Margin="6,0,0,0" VerticalAlignment="Center" />
+                    <!-- 로그아웃 (12/05, 로그인해서 켰을 때만). 제목 줄 안이라 IsHitTestVisibleInChrome 필요 -->
+                    <Button Content="로그아웃" Click="OnLogout" Margin="12,0,0,0" Padding="10,3" FontSize="12"
+                            Foreground="#C9D2DF" Background="Transparent" BorderBrush="#4A5568" BorderThickness="1"
+                            Cursor="Hand" Focusable="False" WindowChrome.IsHitTestVisibleInChrome="True"
+                            Visibility="{Binding CanLogout, Converter={StaticResource BoolToVis}}" />
                 </StackPanel>
             </Grid>
 
