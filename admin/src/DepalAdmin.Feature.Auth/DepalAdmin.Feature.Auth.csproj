@@ -1,6 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- 담당: 장성찬 — 로그인 · 계정 관리 · 작업 기록 -->
   <ItemGroup>
+    <!-- 계정 DB 이전 (2026-12-05): 서버 DB 읽기 + admin/accounts 발행 -->
+    <PackageReference Include="MQTTnet" />
+    <PackageReference Include="MySqlConnector" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\DepalAdmin.Core\DepalAdmin.Core.csproj" />
   </ItemGroup>
 </Project>

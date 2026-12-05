@@ -10,10 +10,11 @@ namespace DepalAdmin.Feature.Auth.Accounts;
 /// <summary>
 /// 계정 관리 (관리자만).
 /// 새 계정·비밀번호 초기화는 임시 비밀번호를 보여 주고, 그 사람이 첫 로그인 때 바꾸게 한다.
+/// 실제 DB 모드에서는 서버 DB 계정을 다루고(모든 PC 공통), 삭제 대신 사용 중지만 쓴다.
 /// </summary>
 public partial class AccountsViewModel : ObservableObject
 {
-    private readonly JsonUserStore _store;
+    private readonly IUserStore _store;
     private readonly Session _session;
     private readonly IAuditLog _audit;
 
@@ -33,7 +34,7 @@ public partial class AccountsViewModel : ObservableObject
     [ObservableProperty] private string _message = "";
     [ObservableProperty] private bool _isError;
 
-    public AccountsViewModel(JsonUserStore store, Session session, IAuditLog audit)
+    public AccountsViewModel(IUserStore store, Session session, IAuditLog audit)
     {
         _store = store;
         _session = session;
@@ -49,13 +50,37 @@ public partial class AccountsViewModel : ObservableObject
 
     private void Refresh()
     {
+        if (!_session.IsLoggedIn)   // DB 모드는 로그인 전에 서버를 읽지 않음. 로그아웃하면 목록을 비움
+        {
+            Users.Clear();
+            return;
+        }
         var selectedId = Selected?.Id;
+        IReadOnlyList<UserAccount> users;
+        try
+        {
+            users = _store.All;
+        }
+        catch (InvalidOperationException ex)
+        {
+            Show(ex.Message, error: true);
+            return;
+        }
         Users.Clear();
-        foreach (var user in _store.All) Users.Add(new UserRow(user, user.Id == _session.User?.Id));
+        foreach (var user in users) Users.Add(new UserRow(user, string.Equals(user.Id, _session.User?.Id, StringComparison.OrdinalIgnoreCase)));
         Selected = Users.FirstOrDefault(u => u.Id == selectedId);
     }
 
+    [RelayCommand]
+    private void Reload()
+    {
+        Refresh();
+        if (!IsError) Show("계정 목록을 다시 읽었습니다.");
+    }
+
     private bool HasSelection() => Selected != null;
+
+    private bool CanDelete() => Selected != null && _store.CanDelete;
 
     [RelayCommand]
     private void Add()
@@ -93,8 +118,15 @@ public partial class AccountsViewModel : ObservableObject
         }
 
         var before = user.Role;
-        user.Role = EditRole;
-        _store.Update(user);
+        try
+        {
+            _store.SetRole(user, EditRole);
+        }
+        catch (InvalidOperationException ex)
+        {
+            Show(ex.Message, error: true);
+            return;
+        }
         _audit.Write("권한 변경", $"{user.Id}: {Labels.RoleName(before)} → {Labels.RoleName(user.Role)}");
         Show($"'{user.Id}' 권한을 {Labels.RoleName(user.Role)}(으)로 바꿨습니다.");
         Refresh();
@@ -105,7 +137,15 @@ public partial class AccountsViewModel : ObservableObject
     {
         var user = Selected!.Account;
         var temp = PasswordHasher.TemporaryPassword();
-        _store.SetPassword(user, temp, mustChangePassword: true);
+        try
+        {
+            _store.SetPassword(user, temp, mustChangePassword: true);
+        }
+        catch (InvalidOperationException ex)
+        {
+            Show(ex.Message, error: true);
+            return;
+        }
         _audit.Write("비밀번호 초기화", user.Id);
         Show($"'{user.Id}' 임시 비밀번호: {temp}  — 본인에게 전달하세요. 다음 로그인 때 바꾸게 됩니다.");
         Refresh();
@@ -126,14 +166,21 @@ public partial class AccountsViewModel : ObservableObject
             return;
         }
 
-        row.Account.Disabled = !row.Account.Disabled;
-        _store.Update(row.Account);
+        try
+        {
+            _store.SetDisabled(row.Account, !row.Account.Disabled);
+        }
+        catch (InvalidOperationException ex)
+        {
+            Show(ex.Message, error: true);
+            return;
+        }
         _audit.Write(row.Account.Disabled ? "계정 사용 중지" : "계정 다시 사용", row.Id);
         Show(row.Account.Disabled ? $"'{row.Id}' 계정을 사용 중지했습니다." : $"'{row.Id}' 계정을 다시 쓸 수 있습니다.");
         Refresh();
     }
 
-    [RelayCommand(CanExecute = nameof(HasSelection))]
+    [RelayCommand(CanExecute = nameof(CanDelete))]
     private void Delete()
     {
         var row = Selected!;
@@ -152,7 +199,15 @@ public partial class AccountsViewModel : ObservableObject
                                      "계정 삭제", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
         if (answer != MessageBoxResult.OK) return;
 
-        _store.Delete(row.Account);
+        try
+        {
+            _store.Delete(row.Account);
+        }
+        catch (InvalidOperationException ex)
+        {
+            Show(ex.Message, error: true);
+            return;
+        }
         _audit.Write("계정 삭제", row.Id);
         Show($"'{row.Id}' 계정을 지웠습니다.");
         Refresh();

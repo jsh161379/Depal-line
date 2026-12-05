@@ -1,5 +1,6 @@
 using DepalAdmin.Core.Auth;
 using DepalAdmin.Core.Pages;
+using DepalAdmin.Core.Settings;
 using DepalAdmin.Feature.Auth.Accounts;
 using DepalAdmin.Feature.Auth.Audit;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,7 +12,14 @@ public static class AuthModule
 {
     public static IServiceCollection AddAuthFeature(this IServiceCollection services)
     {
-        services.AddSingleton<JsonUserStore>();
+        // 실제 DB + 실제 MQTT면 서버 DB 계정(모든 PC 공통), 아니면 이 PC의 users.json (2026-12-05 계정 DB 이전)
+        services.AddSingleton<IUserStore>(sp =>
+        {
+            var settings = sp.GetRequiredService<AppSettings>();
+            return settings.UseFakeDb || settings.UseFakeMqtt
+                ? new JsonUserStore(settings)
+                : new MySqlUserStore(settings, sp.GetRequiredService<Session>());
+        });
         services.AddSingleton<AuthService>();
         services.AddSingleton<ILoginFlow>(sp => sp.GetRequiredService<AuthService>());
         services.AddSingleton<IAuditLog, FileAuditLog>();
