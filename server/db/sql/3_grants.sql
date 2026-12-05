@@ -17,3 +17,8 @@ GRANT SELECT ON `aa_battery_inspection`.`inquiries`        TO 'ui_reader'@'%';
 -- 11-18: 검사 성적서 탭이 외관·극 방향 결과를 읽음 (DB 담당 수정본)
 GRANT SELECT ON `aa_battery_inspection`.`visual_inspections` TO 'ui_reader'@'localhost';
 GRANT SELECT ON `aa_battery_inspection`.`visual_inspections` TO 'ui_reader'@'%';
+-- 12-05: 계정 DB 이전 — depaladmin_users는 로그인·계정 목록에 필요한 열만, 성적서(F6) 판정 기준값
+GRANT SELECT (`id`, `display_name`, `role`, `password_hash`, `salt`, `must_change_password`, `disabled`, `last_login_at`, `updated_at`) ON `aa_battery_inspection`.`depaladmin_users` TO 'ui_reader'@'localhost';
+GRANT SELECT (`id`, `display_name`, `role`, `password_hash`, `salt`, `must_change_password`, `disabled`, `last_login_at`, `updated_at`) ON `aa_battery_inspection`.`depaladmin_users` TO 'ui_reader'@'%';
+GRANT SELECT ON `aa_battery_inspection`.`grading_rules` TO 'ui_reader'@'localhost';
+GRANT SELECT ON `aa_battery_inspection`.`grading_rules` TO 'ui_reader'@'%';

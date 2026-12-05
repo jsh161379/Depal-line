@@ -99,6 +99,7 @@ CREATE TABLE `depaladmin_users` (
   `disabled` tinyint(1) NOT NULL,
   `created_at` datetime(6) NOT NULL,
   `last_login_at` datetime(6) DEFAULT NULL,
+  `updated_at` datetime(3) DEFAULT NULL COMMENT '마지막으로 바뀐 시각 (admin/accounts의 ts, 순서가 뒤바뀐 메시지 거르기)',
   PRIMARY KEY (`id`),
   KEY `idx_depaladmin_users_active_admin` (`role`,`disabled`),
   CONSTRAINT `chk_depaladmin_users_role` CHECK ((`role` in (0,1,2)))
