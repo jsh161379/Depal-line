@@ -358,6 +358,7 @@ public sealed partial class CertificateViewModel : ObservableObject {
         IssueCommand.NotifyCanExecuteChanged();
         ExportCsvCommand.NotifyCanExecuteChanged();
         PrintCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(OperatorName));   // 로그아웃 후 다른 사람이 로그인해도 미리보기 검사자 이름 갱신
     }
 
     partial void OnIsLoadingChanged(bool value) {
