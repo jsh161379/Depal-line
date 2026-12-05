@@ -135,6 +135,8 @@ IGNORE_CLASSES: set[str] = set()
 # 판정 사진 저장 (확인·추가 학습용). captures\날짜\seq번호_카메라.jpg
 SAVE_FRAMES = True
 SAVE_DIR = HERE / "captures"
+# 박스를 그린 사본도 captures\날짜\box\에 따로 저장 (원본은 학습용이라 그대로 둔다)
+SAVE_BOX_FRAMES = True
 
 # --fake 모드
 BOOTH_SEC = 3.0                  # 퍽이 벨트에 올라간 뒤 부스 기준선까지 (--speed 1 기준, 가짜 Mega와 같은 값)
@@ -525,6 +527,29 @@ class Model:
         return out
 
 
+def draw_boxes(frame, dets, cam):
+    """저장용 사본에 검출 박스를 그린다. 판정 기준 신뢰도를 넘은 박스는 색(불량 빨강·극 방향 파랑·몸통 초록),
+    못 넘은 박스는 얇은 회색 (판정에는 안 쓰였지만 모델이 본 것)"""
+    import cv2
+    view = frame.copy()
+    for name, conf, (x1, y1, x2, y2) in dets:
+        if name in DEFECT_CLASSES:
+            color, need = (0, 0, 255), DEFECT_CONF
+        elif name in POLARITY_CLASSES:
+            color, need = (255, 128, 0), TOP_CONF if cam == "top" else SIDE_CONF
+        else:
+            color, need = (0, 200, 0), SIDE_CONF
+        if conf < need:
+            color, thick = (160, 160, 160), 1
+        else:
+            thick = 2
+        p1, p2 = (int(x1), int(y1)), (int(x2), int(y2))
+        cv2.rectangle(view, p1, p2, color, thick)
+        cv2.putText(view, f"{name} {conf:.2f}", (p1[0], max(15, p1[1] - 5)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, thick)
+    return view
+
+
 # ---------------------------------------------------------------- 카메라별 판정
 
 def judge_top(dets_per_frame):
@@ -870,7 +895,9 @@ class Vision:
                 sides[n] = judge_side(n, dets)
         body = combine(seq, top, sides, cam_error)
         if SAVE_FRAMES and not self.a.no_save:
-            self._save(seq, {n: s[0][len(s[0]) // 2] for n, s in shots.items() if s})
+            mid = {n: len(s[0]) // 2 for n, s in shots.items() if s}
+            self._save(seq, {n: shots[n][0][i] for n, i in mid.items()},
+                       {n: shots[n][1][i] for n, i in mid.items()})
         return body
 
     def _judge_fake(self, seq):
@@ -879,13 +906,20 @@ class Vision:
             return combine(seq, (None, 0.0), {}, ["front"])
         return combine(seq, self.fake.top(), {c: self.fake.side(c) for c in SIDE_CAMS}, [])
 
-    def _save(self, seq, frames):
+    def _save(self, seq, frames, dets=None):
         import cv2
         folder = SAVE_DIR / datetime.now().strftime("%Y%m%d")
         folder.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%H%M%S")
         for n, f in frames.items():
             cv2.imwrite(str(folder / f"{stamp}_seq{seq:04d}_{n}.jpg"), f)
+        if not SAVE_BOX_FRAMES or not dets:
+            return
+        box_folder = folder / "box"
+        box_folder.mkdir(exist_ok=True)
+        for n, f in frames.items():
+            if n in dets:
+                cv2.imwrite(str(box_folder / f"{stamp}_seq{seq:04d}_{n}_box.jpg"), draw_boxes(f, dets[n], n))
 
     async def judge_loop(self, client):
         self.client = client
