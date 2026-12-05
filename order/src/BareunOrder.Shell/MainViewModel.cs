@@ -5,6 +5,7 @@ using BareunOrder.Core.Data;
 using BareunOrder.Core.Models;
 using BareunOrder.Core.Pages;
 using BareunOrder.Core.Settings;
+using BareunOrder.Feature.Auth;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -44,11 +45,14 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly DispatcherTimer _toastTimer;
     private readonly DispatcherTimer _chatToastTimer;
     private readonly LineSupplyReader _supply;
+    private readonly AuthSession _session;
 
     public MainViewModel(IEnumerable<IPage> pages, OrderStore store, ChatStore chat, Navigator navigator, AppSettings settings,
-        LineSupplyReader supply)
+        LineSupplyReader supply, AccountClient accounts, AuthSession session)
     {
         _store = store;
+        Accounts = accounts;
+        _session = session;
         _supply = supply;
         supply.Changed += () => { OnPropertyChanged(nameof(LineText)); OnPropertyChanged(nameof(LineFailed)); };
         _settings = settings;
@@ -99,6 +103,29 @@ public sealed partial class MainViewModel : ObservableObject
 
     public DateTime Now => DateTime.Now;
     public string Operator => _settings.Operator;
+
+    // ── 로그인 (12/05) ──
+    public AccountClient Accounts { get; }
+
+    /// <summary>로그인해서 켠 경우에만 [로그아웃] 버튼을 보인다 (가짜 모드는 로그인 건너뜀)</summary>
+    public bool CanLogout => _session.Required;
+
+    /// <summary>담당 이름 옆 작은 글씨 (아이디 · 권한)</summary>
+    public string OperatorDetail => _session.User is { } u ? $"{u.Id} · {u.RoleText}" : "";
+
+    public string? SignedInId => _session.User?.Id;
+
+    /// <summary>로그아웃 뒤 다른 사람이 로그인했을 때 (MainWindow가 부름)</summary>
+    public void ApplySignIn(OrderAccount user)
+    {
+        var before = _session.User;
+        _session.SignIn(user);
+        _settings.Operator = user.Name;
+        OnPropertyChanged(nameof(Operator));
+        OnPropertyChanged(nameof(OperatorDetail));
+        _store.Write($"로그인: {user.Name} ({user.Id}, {user.RoleText})" +
+                     (before != null ? $" — {before.Name}({before.Id}) 로그아웃 뒤" : ""), "시스템");
+    }
     public bool IsConnected => _store.IsConnected;
     public string ConnectionText => _store.ConnectionText;
 

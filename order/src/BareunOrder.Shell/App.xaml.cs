@@ -3,6 +3,7 @@ using BareunOrder.Core.Comm;
 using BareunOrder.Core.Data;
 using BareunOrder.Core.Pages;
 using BareunOrder.Core.Settings;
+using BareunOrder.Feature.Auth;
 using BareunOrder.Feature.Customers;
 using BareunOrder.Feature.Messages;
 using BareunOrder.Feature.Orders;
@@ -18,6 +19,7 @@ namespace BareunOrder.Shell;
 public partial class App : Application
 {
     private ServiceProvider? _services;
+    private AccountClient? _accounts;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -33,10 +35,28 @@ public partial class App : Application
         if (settings.LoadWarning != null)   // 설정 파일이 깨졌으면 켜자마자 알림 (포트폴리오 ㊳)
             MessageBox.Show(settings.LoadWarning + "\n\n고친 뒤 프로그램을 다시 켜세요.", "설정 파일 확인",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
+        // ── 로그인 (12/05: 관리자 프로그램과 같은 계정, 작업자·관리자만. 가짜 모드·DB 연결 없음이면 건너뜀) ──
+        var accounts = _accounts = new AccountClient(settings);
+        var session = new AuthSession { Required = AccountClient.IsLoginRequired(settings) };
+        if (session.Required)
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;   // 로그인 창을 닫아도 메인 창 전에 꺼지지 않게
+            var user = LoginWindow.Run(accounts);
+            if (user == null)
+            {
+                Shutdown();
+                return;
+            }
+            session.SignIn(user);
+            settings.Operator = user.Name;   // 담당자 이름이 들어가던 곳(주문 처리자, 성적서, 채팅 등)이 로그인한 사람으로
+        }
+
         var services = new ServiceCollection();
 
         // ── 공통 ──
         services.AddSingleton(settings);
+        services.AddSingleton(accounts);
+        services.AddSingleton(session);
         services.AddSingleton<Navigator>();
         services.AddSingleton<IOrderClient>(_ => settings.UseFakeOrders
             ? new FakeOrderClient()
@@ -65,11 +85,13 @@ public partial class App : Application
 
         var window = _services.GetRequiredService<MainWindow>();
         MainWindow = window;
+        ShutdownMode = ShutdownMode.OnMainWindowClose;
         window.Show();
 
         var store = _services.GetRequiredService<OrderStore>();
         store.Write($"설정: {settings.LoadedFrom}{(settings.UseFakeOrders ? " (가짜 모드)" : "")}" +
                     (settings.LoadWarning != null ? " — 설정 파일 경고 있음" : ""), "시스템");
+        store.Write(session.User is { } u ? $"로그인: {u.Name} ({u.Id}, {u.RoleText})" : "로그인 건너뜀 (가짜 모드 또는 DB 연결 없음)", "시스템");
         await store.StartAsync();
         await _services.GetRequiredService<ChatStore>().StartAsync();
         await _services.GetRequiredService<LineSupplyReader>().StartAsync();
@@ -89,6 +111,7 @@ public partial class App : Application
             }).Wait(TimeSpan.FromSeconds(2));
             _services.Dispose();
         }
+        _accounts?.Dispose();   // 직접 만든 인스턴스는 컨테이너가 정리하지 않음
         base.OnExit(e);
     }
 }

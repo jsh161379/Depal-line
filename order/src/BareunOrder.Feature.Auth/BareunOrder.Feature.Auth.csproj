@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    담당: 장성찬 — 로그인 (관리자 프로그램과 같은 계정, 서버 DB depaladmin_users).
+    MQTTnet·MySqlConnector는 Core가 이미 참조하고 있어 따로 적지 않는다.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\BareunOrder.Core\BareunOrder.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using BareunOrder.Feature.Auth;
 
 namespace BareunOrder.Shell;
 
@@ -22,6 +23,28 @@ public partial class MainWindow : Window
     private void OnMaximize(object sender, RoutedEventArgs e) =>
         WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     private void OnClose(object sender, RoutedEventArgs e) => Close();
+
+    /// <summary>
+    /// 로그아웃 → 메인 창을 숨기고 로그인 창. 다른 사람이 로그인하면 그대로 이어서 쓰고 (주문·채팅 연결은 유지),
+    /// 끝내기를 누르면 프로그램을 끈다.
+    /// </summary>
+    private void OnLogout(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show(this, "로그아웃할까요?\n로그인 창에서 다시 로그인하면 이어서 쓰고, 끝내기를 누르면 프로그램이 꺼집니다.",
+                "로그아웃", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+
+        var lastId = _vm.SignedInId;
+        Hide();
+        var user = LoginWindow.Run(_vm.Accounts, null, lastId);
+        if (user == null)
+        {
+            Close();   // ShutdownMode = OnMainWindowClose → 프로그램 종료
+            return;
+        }
+        _vm.ApplySignIn(user);
+        Show();
+        Activate();
+    }
 
     /// <summary>
     /// 기본 제목 줄을 없애면 최대화 때 창이 화면 밖으로 몇 픽셀 넘친다 → 그만큼 안쪽 여백을 준다.

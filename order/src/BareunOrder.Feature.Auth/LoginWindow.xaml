@@ -1,0 +1,44 @@
+<Window x:Class="BareunOrder.Feature.Auth.LoginWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="바른전지 주문 관리 — 로그인" Width="420" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen" ResizeMode="NoResize" ShowInTaskbar="True"
+        FontFamily="Malgun Gothic" FontSize="14"
+        Background="{StaticResource Bg}" Foreground="{StaticResource Ink}">
+    <!-- 담당: 장성찬 — 관리자 프로그램과 같은 계정 (작업자·관리자만). 첫 로그인이면 같은 창에서 비밀번호를 바꾼다 -->
+    <StackPanel>
+        <Border Background="{StaticResource Header}" Padding="24,18">
+            <StackPanel>
+                <TextBlock Text="바른전지 주문 관리" Foreground="White" FontSize="18" FontWeight="Bold" />
+                <TextBlock x:Name="SubTitle" Foreground="#9AA4B5" FontSize="12" Margin="0,4,0,0" Visibility="Collapsed" />
+            </StackPanel>
+        </Border>
+
+        <!-- ① 로그인 -->
+        <StackPanel x:Name="LoginPanel" Margin="24,20,24,8">
+            <TextBlock Text="아이디" Style="{StaticResource Caption}" />
+            <TextBox x:Name="IdBox" Style="{StaticResource Input}" Margin="0,4,0,12" />
+            <TextBlock Text="비밀번호" Style="{StaticResource Caption}" />
+            <PasswordBox x:Name="PasswordBox" Margin="0,4,0,0" Padding="8,6" BorderBrush="{StaticResource Line}" />
+        </StackPanel>
+
+        <!-- ② 첫 로그인 비밀번호 변경 -->
+        <StackPanel x:Name="ChangePanel" Margin="24,20,24,8" Visibility="Collapsed">
+            <TextBlock x:Name="ChangeNotice" TextWrapping="Wrap" Foreground="{StaticResource Amber}" Margin="0,0,0,12" />
+            <TextBlock Text="새 비밀번호 (6자 이상)" Style="{StaticResource Caption}" />
+            <PasswordBox x:Name="NewBox" Margin="0,4,0,12" Padding="8,6" BorderBrush="{StaticResource Line}" />
+            <TextBlock Text="새 비밀번호 확인" Style="{StaticResource Caption}" />
+            <PasswordBox x:Name="ConfirmBox" Margin="0,4,0,0" Padding="8,6" BorderBrush="{StaticResource Line}" />
+        </StackPanel>
+
+        <TextBlock x:Name="ErrorText" Foreground="{StaticResource Red}" TextWrapping="Wrap" Margin="24,4,24,0"
+                   Visibility="Collapsed" />
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="24,16,24,20">
+            <Button x:Name="CancelButton" Content="끝내기" Style="{StaticResource Btn}" MinWidth="80" Margin="0,0,8,0"
+                    IsCancel="True" Click="OnCancel" />
+            <Button x:Name="OkButton" Content="로그인" Style="{StaticResource Btn.Primary}" MinWidth="100"
+                    IsDefault="True" Click="OnOk" />
+        </StackPanel>
+    </StackPanel>
+</Window>

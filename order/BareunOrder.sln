@@ -21,6 +21,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "BareunOrder.Feature.Certifi
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "BareunOrder.Feature.Messages", "src\BareunOrder.Feature.Messages\BareunOrder.Feature.Messages.csproj", "{5B1E0D20-0001-4A00-9B00-000000000009}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "BareunOrder.Feature.Auth", "src\BareunOrder.Feature.Auth\BareunOrder.Feature.Auth.csproj", "{5B1E0D20-0001-4A00-9B00-00000000000A}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -63,6 +65,10 @@ Global
 		{5B1E0D20-0001-4A00-9B00-000000000009}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{5B1E0D20-0001-4A00-9B00-000000000009}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{5B1E0D20-0001-4A00-9B00-000000000009}.Release|Any CPU.Build.0 = Release|Any CPU
+		{5B1E0D20-0001-4A00-9B00-00000000000A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5B1E0D20-0001-4A00-9B00-00000000000A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5B1E0D20-0001-4A00-9B00-00000000000A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5B1E0D20-0001-4A00-9B00-00000000000A}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
