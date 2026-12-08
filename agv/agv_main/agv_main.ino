@@ -5,6 +5,9 @@ H: 출발·복귀, D: 채운 팔레트 하역(위 오른쪽), N: 새 팔레트(�
 
 명령: sethome / go / return / all(go 후 바로 return) / estop / reset / d(센서 출력) / x(지게 올림) / c(지게 내림) / spin
 초음파(HC-SR04, Trig 32 / Echo 33): us(거리 출력) / usd N(멈출 거리 cm) / usw N(비면 출발까지 초) / uson / usoff
+
+v95: H 출발 때 후진 2.0초 → 3.0초(hback N ms로 현장 조정), H 180도 회전 방향을 반대로(HOME_SPIN_DIR)
+     N에서 새 팔레트를 들고 도는 회전은 그대로
 */
 
 #include <Arduino.h>
@@ -76,7 +79,8 @@ constexpr int DETECT_CONFIRM = 2;
 constexpr int NORMAL_CONFIRM = 3;
 constexpr int NORMAL_LINE_MAX = 3;
 
-constexpr unsigned long HOME_BACKUP_MS = 2000;
+unsigned long homeBackupMs = 3000;
+constexpr unsigned long HOME_BACKUP_MAX_MS = 6000;
 constexpr unsigned long BACKUP_MS = 2500;
 constexpr unsigned long BACKUP_N_MS = 1500;
 constexpr int REV_SPEED = 50;
@@ -151,6 +155,10 @@ constexpr int TURN_LEFT = -1;
 constexpr int GO_STRAIGHT = 0;
 constexpr int TURN_RIGHT = 1;
 
+// H 출발 180도 회전 방향 (v94까지 TURN_RIGHT). N에서 도는 방향은 N_SPIN_DIR로 따로 둠
+constexpr int HOME_SPIN_DIR = TURN_LEFT;
+constexpr int N_SPIN_DIR = TURN_RIGHT;
+
 const int ROUTE_HD[] = {
   TURN_RIGHT,
   TURN_LEFT
@@ -190,6 +198,14 @@ constexpr unsigned long LINK_TIMEOUT_MS = 3000;
 constexpr int FORK_PIN = 18;
 constexpr int FORK_DOWN_DEG = 180;
 constexpr int FORK_LIFT_DEG = 155;
+// D에서 팔레트를 내려놓고 빼면 팔레트가 지게에 끌려 같이 옴(현장 확인) → 지게가 덜 내려가 팔레트 밑에 닿는 것으로 봄
+// 180도(2400us)가 write()로 줄 수 있는 끝이라, 내림만 펄스 폭(us)으로 직접 줘서 더 내릴 수 있게 함
+// 각도 ↔ 펄스는 기존 attach(500, 2400)과 같은 비율 (155도 = 2136us, 180도 = 2400us)
+// fus N 으로 50씩 늘려 보며 맞춤. 서보에서 "지잉" 소리가 계속 나면 끝에 닿은 것 → 한 단계 줄일 것
+constexpr int SERVO_MIN_US = 500;
+constexpr int SERVO_MAX_US = 2400;
+constexpr int FORK_DOWN_MAX_US = 2600;
+int forkDownUs = 2400;
 constexpr unsigned long FORK_MS = 1500;
 
 BluetoothSerial BT;
@@ -491,9 +507,14 @@ int sensorPos(int i) {
   return S03_IS_LEFT ? p : -p;
 }
 
+int degToUs(int deg) {
+  return SERVO_MIN_US + (long)deg * (SERVO_MAX_US - SERVO_MIN_US) / 180;
+}
+
 void forkTo(int deg) {
-  forkServo.write(deg);
-  Serial.printf("지게 서보 → %d도\n", deg);
+  int us = (deg == FORK_DOWN_DEG) ? forkDownUs : degToUs(deg);
+  forkServo.writeMicroseconds(us);
+  Serial.printf("지게 서보 → %d도 (%dus)\n", deg, us);
 }
 
 bool middleLine(const bool black[], int count, float error,
@@ -690,8 +711,8 @@ void startStep() {
       break;
 
     case S_BACKUP:
-      Serial.println("회전 전 후진");
-      backupMs = (plan == PLAN_GO) ? HOME_BACKUP_MS : BACKUP_MS;
+      backupMs = (plan == PLAN_GO) ? homeBackupMs : BACKUP_MS;
+      Serial.printf("회전 전 후진 %lums\n", backupMs);
       drv = D_BACKUP;
       break;
 
@@ -703,12 +724,19 @@ void startStep() {
 
     case S_SPIN:
     case S_TURN_LEFT:
-      Serial.println(plan[stepIdx] == S_SPIN ? "출발 회전·선 탐색" : "후진 끝 → 좌회전·선 탐색");
       leftOldLine = false;
       centerSeen = 0;
       rotationIsSpin = true;
       rotationAt = drvAt;
-      rotateDir = (plan[stepIdx] == S_SPIN) ? TURN_RIGHT : TURN_LEFT;
+      if (plan[stepIdx] == S_SPIN) {
+        // spin 시험(PLAN_SPIN_TEST)은 H 출발 회전을 시험하는 용도라 H 방향을 따름
+        rotateDir = (plan == PLAN_RETURN) ? N_SPIN_DIR : HOME_SPIN_DIR;
+      } else {
+        rotateDir = TURN_LEFT;
+      }
+      Serial.printf("%s (%s)\n",
+                    plan[stepIdx] == S_SPIN ? "출발 회전·선 탐색" : "후진 끝 → 좌회전·선 탐색",
+                    rotateDir == TURN_RIGHT ? "TURN_RIGHT" : "TURN_LEFT");
       spinIsUturn = (plan[stepIdx] == S_SPIN);
       researchCount = 0;
       drv = D_SPIN;
@@ -1768,6 +1796,18 @@ void handleLine(String line, bool fromBT) {
     return;
   }
 
+  if (line.startsWith("fus ")) {
+    forkDownUs = constrain(static_cast<int>(line.substring(4).toInt()), degToUs(FORK_LIFT_DEG) + 50, FORK_DOWN_MAX_US);
+    Serial.printf("지게 내림 펄스 = %dus (기본 2400) — 지금 내려 보려면 c\n", forkDownUs);
+    return;
+  }
+
+  if (line.startsWith("hback ")) {
+    homeBackupMs = constrain(line.substring(6).toInt(), 0L, (long)HOME_BACKUP_MAX_MS);
+    Serial.printf("H 출발 후진 = %lums (기본 3000)\n", homeBackupMs);
+    return;
+  }
+
   if (line.startsWith("usw ")) {
     usClearMs = (unsigned long)(constrain(line.substring(4).toFloat(), 0.5f, 60.0f) * 1000);
     Serial.printf("장애물이 사라진 뒤 다시 출발까지 = %.1f초\n", usClearMs / 1000.0f);
@@ -1864,7 +1904,7 @@ void handleLine(String line, bool fromBT) {
   }
 
   Serial.println(
-    "명령: go / return / all / estop / reset / sethome / d / x / c / spin / rt / tt / trim N / fwd N / rstr N / nfwd N / nharm N / us / usd N / usw N / uson / usoff"
+    "명령: go / return / all / estop / reset / sethome / d / x / c / spin / rt / tt / trim N / fwd N / rstr N / nfwd N / nharm N / us / usd N / usw N / uson / usoff / fus N / hback N"
   );
 }
 
@@ -1896,17 +1936,17 @@ void setup() {
   pinMode(US_ECHO_PIN, INPUT);
 
   forkServo.setPeriodHertz(50);
-  forkServo.attach(FORK_PIN, 500, 2400);
-  forkServo.write(FORK_DOWN_DEG);
+  forkServo.attach(FORK_PIN, SERVO_MIN_US, FORK_DOWN_MAX_US);
+  forkServo.writeMicroseconds(forkDownUs);
 
   BT.begin(BT_NAME);
 
-  Serial.println("AGV 6센서 중앙 감지 / 직선 보정 버전");
+  Serial.println("AGV 6센서 중앙 감지 / 직선 보정 버전 (v95)");
   Serial.println("중앙 우회전: 검정 센서 6개, 2회 연속 확인");
   Serial.println("회전 후에는 재회전 없이 좌우 속도로 정렬");
 
   Serial.println(
-    "명령: sethome / go / return / all / estop / reset / d / x / c / spin"
+    "명령: sethome / go / return / all / estop / reset / d / x / c / spin / hback N"
   );
 }
 
