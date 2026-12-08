@@ -756,6 +756,7 @@ class Vision:
         self.all_cells = [(r, c) for r in range(PALLET_ROWS) for c in range(PALLET_COLS)]
         self.pallet = set(self.all_cells)
         self.pick_cmds: dict[str, int] = {}
+        self.pick_cells: dict[str, tuple] = {}   # cmd_id → 칸 (pick 실패 때 목록에 되돌림)
 
     # ----- 준비 -----
     def setup(self):
@@ -966,15 +967,21 @@ class Vision:
         if not isinstance(msg, dict):
             return
         if topic == "cmd/arm1" and msg.get("action") == "pick":
-            self.pallet.discard(tuple((msg.get("params") or {}).get("cell", ())))
+            cell = tuple((msg.get("params") or {}).get("cell", ()))
+            self.pallet.discard(cell)
             self.pick_cmds[msg.get("cmd_id")] = msg.get("battery_id")
+            self.pick_cells[msg.get("cmd_id")] = cell
         elif topic == "res/arm1" and msg.get("cmd_id") in self.pick_cmds:
             if msg.get("status") == "done":
                 self.pick_cmds.pop(msg["cmd_id"])
+                self.pick_cells.pop(msg["cmd_id"], None)
                 if self.a.fake:                  # 가짜 모드: 퍽이 벨트에 올라감 → 곧 부스 통과
                     asyncio.get_running_loop().create_task(self._fake_booth())
             elif msg.get("status") in ("failed", "rejected"):
                 self.pick_cmds.pop(msg["cmd_id"], None)
+                cell = self.pick_cells.pop(msg["cmd_id"], None)
+                if cell in self.all_cells:       # 못 집은 칸(no_puck 등)은 다음 회차에 다시 시도
+                    self.pallet.add(cell)
         elif topic == "ui/cmd" and msg.get("action") == "start" and not self.pallet:
             self.pallet = set(self.all_cells)
             log("[yolo] 새 팔레트로 봄 (팔레트 카메라 정해지기 전 임시)")

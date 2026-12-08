@@ -35,12 +35,13 @@ NAME = "controller"
 # 벨트 운용 (🟡 실제 구동 후 하드웨어 실측값으로 바꿀 것)
 MAX_ON_BELT = 3                 # 벨트 위에 동시에 둘 퍽 수 (v2: 분류 중 1 + 측정 중 1 + 새 퍽 1)
 FEED_INTERVAL_SEC = 3.0         # 로봇팔 1이 퍽을 올리는 최소 간격
+PLACE_GAP_SEC = 15.0            # 앞 퍽이 측정 자리를 지난 뒤 이만큼 지나야 다음 퍽을 놓음 (12/5: 앞 퍽이 로봇팔 2에서 벨트를 세울 때 측정 자리에 있던 퍽이 10~20초 늦어짐)
 PUCK_TIMEOUT_SEC = 120.0        # v4(12-02): 60→120 (실측 #1 YOLO 21초·측정 끝 34초). 퍽을 올린 뒤 배출 완료까지 이 시간이 넘으면 ERROR + 일시정지
 
 ACCEPT_TIMEOUT_SEC = 2.0        # accepted 응답까지
 TIMEOUT_SEC = {                 # done/failed 응답까지
     "arm1": {"pick": 40, "place": 20, "estop": 3, "reset": 30},   # pick 실측 23초 (12/1)
-    "mega": {"plan": 2, "route": 2, "belt": 2, "belt_drain": 60, "estop": 3, "reset": 30},
+    "mega": {"plan": 2, "route": 2, "belt": 2, "belt_drain": 120, "estop": 3, "reset": 30},
     "yolo": {"scan_pallet": 5},
     "agv":  {"go": 120, "return": 120},
 }
@@ -215,6 +216,7 @@ class LineController:
         self.agv_state = "home"
         self.agv_lock = asyncio.Lock()
         self.stop_requested = False
+        self.last_station_at = 0.0       # 마지막으로 퍽이 측정 자리에 온 시각 (monotonic, PLACE_GAP_SEC용)
         self.resume_event = asyncio.Event()
         self.operator: asyncio.Future | None = None
         self.devices: dict[str, str] = {}
@@ -345,10 +347,12 @@ class LineController:
     # ---------- 퍽 올리기 (회차) ----------
     def place_ready(self) -> bool:
         """벨트 위 퍽이 모두 측정 자리에 도착했거나 지났고, 자리가 남았을 때 놓음"""
-        return len(self.belt) < MAX_ON_BELT and all(p.at_station for p in self.belt)
+        return (len(self.belt) < MAX_ON_BELT and all(p.at_station for p in self.belt)
+                and time.monotonic() - self.last_station_at >= PLACE_GAP_SEC)
 
     def mark_at_station(self, puck: Puck):
         """이 퍽과 그 앞 퍽은 모두 측정 자리를 지난 것 (벨트 순서대로 가므로)"""
+        self.last_station_at = time.monotonic()
         for p in self.belt:
             if p.bid <= puck.bid:
                 p.at_station = True
@@ -641,9 +645,15 @@ class LineController:
     # ---------- 감시 ----------
     async def watchdog(self):
         """퍽을 올린 뒤 PUCK_TIMEOUT_SEC 안에 배출 완료가 안 오면 ERROR + 일시정지"""
+        last = time.monotonic()
         while True:
             await asyncio.sleep(1.0)
+            now = time.monotonic()
+            gap = now - last
+            last = now
             if self.mode not in ("running", "draining"):
+                for p in self.belt:          # 일시정지 동안은 배출 시간에 넣지 않음 (재개 직후 가짜 배출 지연 방지)
+                    p.placed += gap
                 continue
             for p in list(self.belt):
                 if not p.timed_out and time.monotonic() - p.placed > PUCK_TIMEOUT_SEC:
