@@ -33,6 +33,7 @@
     <ProjectReference Include="..\DepalAdmin.Feature.Results\DepalAdmin.Feature.Results.csproj" />
     <!-- 김초아 -->
     <ProjectReference Include="..\DepalAdmin.Feature.Process\DepalAdmin.Feature.Process.csproj" />
+    <ProjectReference Include="..\DepalAdmin.Feature.Assistant\DepalAdmin.Feature.Assistant.csproj" />
     <!-- 조시현 -->
     <ProjectReference Include="..\DepalAdmin.Feature.Devices\DepalAdmin.Feature.Devices.csproj" />
     <ProjectReference Include="..\DepalAdmin.Feature.Stats\DepalAdmin.Feature.Stats.csproj" />

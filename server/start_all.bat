@@ -7,6 +7,7 @@ REM  Stop: Ctrl+C here (answer Y if asked), or stop_all.bat
 REM  Options: start_all.bat --no-fake   (real devices)
 REM           start_all.bat --no-db     (no MySQL)
 REM           start_all.bat --estop-test
+REM           start_all.bat --no-llm    (no AI assistant / Ollama)
 REM ============================================================
 cd /d %~dp0
 title DEPAL SERVER

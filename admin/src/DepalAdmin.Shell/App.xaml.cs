@@ -6,6 +6,7 @@ using DepalAdmin.Core.Messaging;
 using DepalAdmin.Core.Pages;
 using DepalAdmin.Core.Settings;
 using DepalAdmin.Feature.Alarms;
+using DepalAdmin.Feature.Assistant;
 using DepalAdmin.Feature.Auth;
 using DepalAdmin.Feature.Chat;
 using DepalAdmin.Feature.Devices;
@@ -80,6 +81,7 @@ public partial class App : Application
         services.AddResultsFeature();      // 검사 결과 · 팔레트 맵 패널 → 라인 현황에 끼움
         // 김초아
         services.AddProcessFeature();      // 라인 현황 (공정 흐름도 · 분류 개수 · AGV)
+        services.AddAssistantFeature();    // AI 도우미 (로컬 LLM, server/llm_agent.py)
         // 조시현
         services.AddDevicesFeature();      // 장치 상태 카드
         services.AddStatsFeature();        // 통계

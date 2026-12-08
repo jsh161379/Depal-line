@@ -18,6 +18,7 @@ run_all.py - 서버 쪽 프로그램을 한 번에 켜고 끄는 실행기
   --yolo        가짜 YOLO 대신 실제 YOLO 프로그램(..\yolo\yolo_vision.py)을 켬. 카메라·모델은 그 파일 맨 위 CAMERAS
   --yolo-fake   가짜 YOLO 대신 yolo_vision.py --fake (카메라 없이 실제 프로그램의 합치기·전송을 시험)
   --hidden      창 없이 실행 (start_all.vbs가 붙임)
+  --no-llm      AI 도우미(llm_agent.py --serve)를 켜지 않음. 기본은 Ollama가 있으면 켜고, 없으면 건너뜀
   --stop        실행 중인 실행기를 끔 (stop_all.bat가 붙임). 실행기 없이 남은 서버 프로그램도 찾아서 끔
 
 남은 프로그램 막기 (11/21, 포트폴리오 ㊲)
@@ -57,7 +58,10 @@ ESTOP_TEST_AT_SEC = 40      # --estop-test 때 비상정지 버튼을 누르는 
 STOP_WAIT_SEC = 15          # stop_all이 실행기가 꺼지기를 기다리는 최대 시간
 # 실행기가 켜는 프로그램 파일 이름. 이 이름으로 이미 떠 있는 python이 있으면 "남은 프로그램"으로 본다
 OUR_SCRIPTS = ["central_server.py", "line_controller.py", "mqtt_db_writer.py", "fake_arm1.py", "fake_mega.py",
-               "fake_yolo.py", "fake_agv.py", "env_relay.py", "yolo_vision.py", "monitor.py", "run_all.py"]
+               "fake_yolo.py", "fake_agv.py", "env_relay.py", "yolo_vision.py", "monitor.py", "run_all.py",
+               "llm_agent.py"]
+OLLAMA_PORT = 11434         # AI 도우미(llm_agent.py)가 쓰는 Ollama. 안 떠 있으면 ollama serve를 켜 봄
+OLLAMA_WAIT_SEC = 15
 # ====================
 
 HERE = Path(__file__).resolve().parent
@@ -385,6 +389,31 @@ class Prog:
                 "log": f"logs/{self.name}.log"}
 
 
+def start_ollama(progs, env):
+    """Ollama가 이미 떠 있으면 True. 아니면 ollama serve를 켜서 포트가 열릴 때까지 기다림"""
+    if port_open(BROKER_HOST, OLLAMA_PORT):
+        return True
+    import shutil
+    exe = shutil.which("ollama")
+    if not exe:
+        local = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"   # Windows 기본 설치 위치
+        exe = str(local) if local.exists() else None
+    if not exe:
+        return False
+    g = Prog("ollama", [exe, "serve"], HERE, env)
+    progs.append(g)
+    g.start()
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < OLLAMA_WAIT_SEC:
+        if port_open(BROKER_HOST, OLLAMA_PORT):
+            return True
+        if not g.running():
+            break
+        time.sleep(0.5)
+    say("ollama serve가 응답하지 않음 → logs\\ollama.log 확인")
+    return False
+
+
 def stop_children(progs):
     # 켠 순서의 반대로 끈다 (브로커가 마지막)
     for g in reversed(progs):
@@ -436,6 +465,7 @@ def main():
     ap.add_argument("--yolo", action="store_true", help="가짜 YOLO 대신 yolo_vision.py (실제 카메라·모델)")
     ap.add_argument("--yolo-fake", action="store_true", help="가짜 YOLO 대신 yolo_vision.py --fake")
     ap.add_argument("--hidden", action="store_true", help="창 없이 실행")
+    ap.add_argument("--no-llm", action="store_true", help="AI 도우미(llm_agent.py)를 켜지 않음")
     ap.add_argument("--stop", action="store_true", help="실행 중인 실행기를 끔")
     a = ap.parse_args()
 
@@ -504,7 +534,7 @@ def main():
     fake_agv = not a.no_fake and not a.no_fake_agv
     options = {"no_fake": a.no_fake, "no_db": a.no_db, "estop_test": a.estop_test,
                "yolo": a.yolo, "yolo_fake": a.yolo_fake, "fake_agv": fake_agv, "agv": a.agv or fake_agv,
-               "env_port": a.env_port}
+               "env_port": a.env_port, "llm": not a.no_llm}
 
     def write_status(running=True):
         write_json_atomic(STATUS_FILE, {
@@ -557,6 +587,15 @@ def main():
             progs.append(g)
             g.start()
             time.sleep(1.5 if i < 2 else 0.5)  # 서버·컨트롤러가 먼저 구독하도록
+
+        # AI 도우미: Ollama가 없으면 라인은 그대로 켜고 도우미만 건너뜀
+        if not a.no_llm:
+            if start_ollama(progs, env):
+                g = Prog("llm", [py, "llm_agent.py", "--serve"], HERE, env)
+                progs.append(g)
+                g.start()
+            else:
+                say("Ollama가 없어 AI 도우미는 켜지 않음 (설치: ollama.com, 모델: ollama pull exaone3.5:2.4b)")
 
         # 3) 모니터: 창 1개 모드에서만, 이 창에 그대로 출력
         if not _hidden:

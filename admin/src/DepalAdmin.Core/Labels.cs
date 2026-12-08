@@ -1,4 +1,4 @@
-namespace DepalAdmin.Core;
+﻿namespace DepalAdmin.Core;
 
 /// <summary>
 /// 코드 값 → 화면용 한글. 모든 페이지가 같은 말을 쓰도록 여기 모아 둔다.
@@ -86,6 +86,7 @@ public static class Labels
         "env" => "환경 센서 (Uno)",          // 규약 v1.5: 가스·온습도·부저를 따로 둔 Uno
         "db_saver" => "DB 저장",
         "ui" => "관리자 화면",
+        "llm" => "AI 도우미 (로컬 LLM)",
         null => "-",
         string s when s.StartsWith("admin-") => int.TryParse(s[6..], out var no)
             ? $"관리자 화면 {no}"                    // admin-01 → 관리자 화면 1 (규약 v1.4)
