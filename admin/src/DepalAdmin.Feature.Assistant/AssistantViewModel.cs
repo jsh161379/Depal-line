@@ -33,6 +33,7 @@ public partial class AssistantViewModel : ObservableObject, IHasBadge
     {
         "라인 돌려", "잠깐 멈춰", "계속해", "오늘 작업 끝내자", "A 몇 개야?",
         "벨트 켜고 5초 뒤에 꺼", "AGV 출고 위치로 보내", "AGV 돌아오게 해",
+        "오늘 주문 몇 건이야?", "지금 라인 상황 요약해 줘", "최근 7일 불량 원인 분석해 줘",
     };
 
     [ObservableProperty]

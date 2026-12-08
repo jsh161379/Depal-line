@@ -4,6 +4,10 @@
     <PackageReference Include="MQTTnet" />
   </ItemGroup>
   <ItemGroup>
+    <!-- 답변 말풍선 옆 올라마 얼굴 (50x60 작은 그림이라 아바타 크기로만 씀) -->
+    <Resource Include="Assets\ollama.png" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\DepalAdmin.Core\DepalAdmin.Core.csproj" />
   </ItemGroup>
 </Project>

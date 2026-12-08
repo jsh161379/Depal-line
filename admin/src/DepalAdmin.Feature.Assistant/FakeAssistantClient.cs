@@ -34,9 +34,12 @@ public sealed class FakeAssistantClient : IAssistantClient
             Send(ask.ReqId, "done", "계획 완료");
             return;
         }
-        if (ask.Text.Contains("몇") || ask.Text.Contains("어때"))
+        if (ask.Text.Contains("몇") || ask.Text.Contains("어때") || ask.Text.Contains("요약") || ask.Text.Contains("분석"))
         {
-            Send(ask.ReqId, "answer", "(가짜) 이번 회차는 A 3개, 전압불량 1개입니다.");
+            // 실제 에이전트(v9)처럼 답 문장 뒤에 코드가 계산한 근거 줄을 붙인다
+            Send(ask.ReqId, "answer", "(가짜) 이번 회차는 A 3개, 전압 불량 1개입니다.\n\n근거\n"
+                + "· 라인 상태: 운전, 회차 20261208-093015-a3f9\n"
+                + "· 이번 회차 판정 4개: A 3개, 전압 불량 1개 (A 비율 75%)");
             return;
         }
         var plan = ask.Text.Contains("벨트") ? "belt_on → wait 5초 → belt_off" : "start";

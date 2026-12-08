@@ -1,6 +1,13 @@
 """
 로컬 LLM 라인 에이전트 (llm_agent.py — 개발 중 이름 llm_line_cmd_v8.py)
 ==========================================================================
+v9: 질문(오늘 주문 몇 건·등급 현황·최근 이벤트/불량 분석·장치·환경)에 답함 — 읽기 전용
+  - 질문인지·무엇을 묻는지는 코드가 판단 (QA_TOPICS, QA_ASK). 장비 제어 문장은 지금처럼 계획으로
+  - 숫자는 코드가 MQTT 상태(server/line·devices·events)와 DB(ui_reader, SELECT만, 고정 SQL)에서 계산해
+    [근거]로 주고, 모델은 문장만 만듦. 답에 근거에 없는 숫자가 있으면 모델 문장을 버리고 근거로 답함
+  - DB 접속: 환경 변수 AA_DB_READER(연결 문자열) → 없으면 관리자·주문 관리 settings.local.json의 MySqlConnection
+    root 계정은 쓰지 않음, 세션도 READ ONLY. 고객 이름·연락처·주소는 읽지 않음
+  - 답(kind answer) 뒤에 근거 줄을 붙임. llm/ask·llm/reply 형식은 그대로
 v8: 관리자 프로그램(WPF) "AI 도우미" 탭과 MQTT로 대화하는 --serve 모드 추가 (콘솔 모드는 그대로)
   llm/ask      WPF → 에이전트 {req_id, text, by_id, by_name, can_operate, ts}
   llm/reply    에이전트 → WPF {req_id, kind, text, plan, steps, warnings, ts}
@@ -55,6 +62,7 @@ System1(라인 컨트롤러·Mega·장치 프로그램·물리 비상정지 버�
 
 import argparse
 import json
+import os
 import queue
 import re
 import sys
@@ -64,7 +72,8 @@ import urllib.error
 import urllib.request
 import uuid
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
+from pathlib import Path
 
 OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_MODEL = "exaone3.5:2.4b"
@@ -769,10 +778,375 @@ class Executor(threading.Thread):
                 self.busy = False
 
 
+# ───────────────────────── 질문 답하기 (v9, 읽기 전용)
+GRADE_KO = {"A": "A", "NG_VISUAL": "외관 불량", "NG_VOLTAGE": "전압 불량", "RESORT": "재분류",
+            "B": "B(옛 기준)", "NG": "NG(옛 기준)"}
+ORDER_KO = {"received": "접수", "inspect": "출고 검사", "shipping": "배송 중", "delivered": "배송 완료", "canceled": "취소"}
+DEFECT_KO = {"scratch": "긁힘", "damage": "파손", "corrosion": "부식", "leak": "누액", "dent": "찌그러짐", "sticker": "스티커"}
+METRIC_KO = {"TEMPERATURE": ("온도", "°C"), "HUMIDITY": ("습도", "%"), "GAS": ("가스", "raw")}
+DEV_STATUS_KO = {"ok": "정상", "warn": "지연", "offline": "끊김", "unknown": "모름"}
+# 무엇을 묻는지 (여러 개 가능). general = 전체 상황
+QA_TOPICS = {
+    "order":   r"주문|매출|판매|팔렸|출고|배송|문의|고객",
+    "grade":   r"등급|판정|생산|검사|불량률|합격|실적|(^|[^a-z])a(\s|등급|$|[^a-z])|ng|재분류|몇\s*개|회차",
+    "defect":  r"불량|외관|스크래치|긁|부식|파손|누액|결함|원인",
+    "event":   r"이벤트|알람|경고|에러|오류|문제|고장|이상|끊",
+    "device":  r"장치|연결|기기|로봇\s*팔|agv|mega|메가|벨트|컨베이어|카메라|yolo",
+    "env":     r"온도|습도|가스|환경|더워|덥",
+    "general": r"지금|상태|상황|현황|요약|정리|전체|어때|어떻",
+}
+# 물음표·'줄래?'만으로는 질문으로 보지 않음 ("로봇팔 2번 칸 집어 줄래?"는 제어)
+QA_ASK = re.compile(r"몇|얼마|어때|어떻|알려|요약|정리|분석|현황|상황|보여|뭐야|뭐\s*있|어디|있어|있나|됐어|됐나|했어|인가|이야")
+QA_SYSTEM = (
+    "너는 건전지 검사 라인의 안내 담당이다. 작업자의 질문에 [근거]에 있는 내용만 써서 한국어 1~3문장으로 답한다.\n"
+    "규칙: 숫자는 [근거]에 있는 숫자를 그대로 쓰고, 새로 더하거나 나누거나 지어내지 않는다. "
+    "[근거]에 없는 내용은 '자료가 없습니다'라고 한다. 장비를 움직이겠다는 말은 하지 않는다. "
+    "분석을 물으면 [근거]에서 가장 많은 항목을 짚어 준다."
+)
+QA_SCHEMA = {"type": "object", "properties": {"reply": {"type": "string"}}, "required": ["reply"]}
+QA_MAX_FACTS = 10
+
+
+def qa_topics(text):
+    """질문이면 주제 목록, 아니면 [] (→ 지금처럼 계획). 급한 말은 먼저 걸러짐"""
+    t = text.lower()
+    if not QA_ASK.search(t):
+        return []
+    topics = [k for k, pat in QA_TOPICS.items() if re.search(pat, t)]
+    if topics == ["general"]:
+        return ["general", "grade", "event"]
+    return [k for k in topics if k != "general"]          # 구체적인 주제가 있으면 그것만
+
+
+def qa_period(text, now=None):
+    """→ (시작, 끝, 이름). 기본은 오늘"""
+    d = (now or datetime.now()).replace(hour=0, minute=0, second=0, microsecond=0)
+    if "어제" in text:
+        return d - timedelta(days=1), d, "어제"
+    if re.search(r"이번\s*주|일주일|7\s*일", text):
+        return d - timedelta(days=6), d + timedelta(days=1), "최근 7일"
+    return d, d + timedelta(days=1), "오늘"
+
+
+def pct(n, total):
+    return f"{n * 100 / total:.0f}%" if total else "-"
+
+
+def top_text(rows, unit):
+    """[(이름, 수)] (많은 순) → '1위 이름 N건 (다음: …)' — 1위는 코드가 정함"""
+    rows = [(k, int(n)) for k, n in rows]
+    head = f"{rows[0][0]} {rows[0][1]}{unit}"
+    return head + (f" (다음: {', '.join(f'{k} {n}{unit}' for k, n in rows[1:])})" if len(rows) > 1 else "")
+
+
+def when(t, now=None):
+    if not isinstance(t, datetime):
+        return str(t)
+    return f"{t:%H:%M}" if t.date() == (now or datetime.now()).date() else f"{t:%m-%d %H:%M}"
+
+
+class DbReader:
+    """ui_reader(SELECT만) 계정으로 고정 SQL만 실행. 연결이 안 되면 error에 이유를 남기고 None을 돌려줌"""
+
+    def __init__(self, conf):
+        self.conf, self.conn, self.error = conf, None, None
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def parse(cs):
+        kv = {}
+        for part in (cs or "").split(";"):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                kv[k.strip().lower()] = v.strip()
+        return {"host": kv.get("server") or kv.get("host") or "localhost", "port": int(kv.get("port") or 3306),
+                "database": kv.get("database") or "aa_battery_inspection",
+                "user": kv.get("user id") or kv.get("uid") or kv.get("user") or "", "password": kv.get("password") or ""}
+
+    @classmethod
+    def load(cls):
+        """→ (DbReader 또는 None, 출처·이유 글)"""
+        cs, src = os.environ.get("AA_DB_READER"), "환경 변수 AA_DB_READER"
+        if not cs:
+            root = Path(__file__).resolve().parent.parent
+            for p in ("admin/src/DepalAdmin.Shell/settings.local.json", "order/src/BareunOrder.Shell/settings.local.json",
+                      "admin/src/DepalAdmin.Shell/bin/Debug/net8.0-windows/settings.local.json",
+                      "admin/src/DepalAdmin.Shell/bin/Release/net8.0-windows/settings.local.json"):
+                f = root / p
+                try:
+                    v = json.loads(f.read_text(encoding="utf-8-sig")).get("MySqlConnection")
+                except (OSError, ValueError, AttributeError):
+                    continue
+                if v and "CHANGE_ME" not in v:
+                    cs, src = v, str(f.relative_to(root))
+                    break
+        if not cs:
+            return None, "DB 접속 정보 없음 (AA_DB_READER 또는 settings.local.json MySqlConnection)"
+        conf = cls.parse(cs)
+        if conf["user"].lower() in ("", "root"):
+            return None, f"{src}: root·빈 계정은 쓰지 않음 (읽기 전용 ui_reader 필요)"
+        return cls(conf), f"{src} ({conf['user']}@{conf['host']})"
+
+    def rows(self, sql, args=()):
+        if not sql.lstrip().upper().startswith("SELECT"):
+            raise ValueError("SELECT만 실행")
+        with self.lock:
+            try:
+                if self.conn is None or not self.conn.is_connected():
+                    import mysql.connector                        # pip install mysql-connector-python
+                    self.conn = mysql.connector.connect(connection_timeout=3, autocommit=True, **self.conf)
+                    cur = self.conn.cursor()
+                    cur.execute("SET SESSION TRANSACTION READ ONLY")
+                    cur.close()
+                cur = self.conn.cursor()
+                cur.execute(sql, args)
+                out = cur.fetchall()
+                cur.close()
+                self.error = None
+                return out
+            except Exception as e:                                # DB가 꺼져 있어도 라인 제어는 계속
+                self.error = f"{type(e).__name__}: {e}"[:150]
+                try:
+                    if self.conn is not None:
+                        self.conn.close()
+                except Exception:
+                    pass
+                self.conn = None
+                return None
+
+
+LINE_RUN_SQL = ("FROM battery_cycles b JOIN runs ru ON ru.run_id = b.run_id "
+                "WHERE ru.run_type = 'LINE' AND b.finished_at >= %s AND b.finished_at < %s")
+
+
+def facts_line(state):
+    if not state:
+        return ["라인 상태(server/line)를 아직 받지 못함"]
+    mode = line_mode(state)
+    out = [f"라인 상태: {MODE_KO.get(mode, mode)}" + (f", 회차 {state['run_id']}" if state.get("run_id") else "")]
+    c = {k: int(v) for k, v in (state.get("counts") or {}).items() if isinstance(v, (int, float))}
+    total = sum(c.values())
+    if total:
+        out.append(f"이번 회차 판정 {total}개: " + ", ".join(f"{GRADE_KO.get(k, k)} {v}개" for k, v in c.items())
+                   + f" (A 비율 {pct(c.get('A', 0), total)})")
+    elif state.get("run_id"):
+        out.append("이번 회차 판정 0개")
+    if state.get("on_belt"):
+        out.append(f"벨트 위 퍽 {len(state['on_belt'])}개 (번호 {', '.join(map(str, state['on_belt']))})")
+    if state.get("message"):
+        out.append(f"라인 메시지: {state['message']}")
+    return out
+
+
+def facts_devices(devices):
+    if not devices:
+        return ["장치 상태(server/devices)를 아직 받지 못함"]
+    items = [(d.get("name"), d.get("status")) for d in devices.get("devices", [])]
+    bad = [f"{n} {DEV_STATUS_KO.get(s, s)}" for n, s in items if s != "ok"]
+    out = [f"전체 장치 {len(items)}개: 정상 {len(items) - len(bad)}개, 이상 {len(bad)}개"
+           + (f" ({', '.join(bad)})" if bad else "")]
+    view = device_view(devices)
+    if "agv" in view:
+        out.append(f"AGV 위치: {AGV_KO.get(view['agv']['agv'], view['agv']['agv'])}")
+    if view.get("arm1", {}).get("holding"):
+        out.append("로봇팔 1이 퍽을 들고 있음")
+    return out
+
+
+def facts_grades(db, d0, d1, label):
+    rows = db.rows(f"SELECT b.final_grade, COUNT(*) {LINE_RUN_SQL} GROUP BY b.final_grade", (d0, d1))
+    if rows is None:
+        return None
+    c = {g or "미정": int(n) for g, n in rows}
+    total = sum(c.values())
+    if not total:
+        return [f"{label} 라인에서 판정한 건전지 0개 (DB)"]
+    runs = db.rows(f"SELECT COUNT(DISTINCT b.run_id) {LINE_RUN_SQL}", (d0, d1)) or [(0,)]
+    out = [f"{label} 판정 {total}개 (회차 {runs[0][0]}개, DB): "
+           + ", ".join(f"{GRADE_KO.get(k, k)} {v}개" for k, v in sorted(c.items(), key=lambda x: -x[1]))
+           + f" — A 비율 {pct(c.get('A', 0), total)}"]
+    reasons = db.rows(f"SELECT b.result_reason, COUNT(*) {LINE_RUN_SQL} AND b.final_grade <> 'A' "
+                      "AND b.result_reason IS NOT NULL GROUP BY b.result_reason ORDER BY COUNT(*) DESC LIMIT 3", (d0, d1))
+    if reasons:
+        out.append(f"{label} A가 아닌 이유 1위: " + top_text(reasons, "개"))
+    return out
+
+
+def facts_defects(db, d0, d1, label):
+    rows = db.rows("SELECT d.defect_type, COUNT(*) FROM visual_defects d "
+                   "JOIN visual_inspections v ON v.visual_inspection_id = d.visual_inspection_id "
+                   "JOIN battery_cycles b ON b.cycle_id = v.cycle_id JOIN runs ru ON ru.run_id = b.run_id "
+                   "WHERE ru.run_type = 'LINE' AND b.finished_at >= %s AND b.finished_at < %s "
+                   "GROUP BY d.defect_type ORDER BY COUNT(*) DESC LIMIT 5", (d0, d1))
+    if rows is None:
+        return None
+    if not rows:
+        return [f"{label} 외관 결함 기록 0건 (DB)"]
+    return [f"{label} 가장 많은 외관 결함: " + top_text([(DEFECT_KO.get(t, t), n) for t, n in rows], "건")]
+
+
+def facts_events(db, d0, d1, label):
+    rows = db.rows("SELECT severity, COUNT(*) FROM equipment_events WHERE occurred_at >= %s AND occurred_at < %s "
+                   "GROUP BY severity", (d0, d1))
+    if rows is None:
+        return None
+    c = {s: int(n) for s, n in rows}
+    out = [f"{label} 장치 이벤트: 오류(ERROR) {c.get('ERROR', 0)}건, 경고(WARN) {c.get('WARN', 0)}건, "
+           f"정보(INFO) {c.get('INFO', 0)}건 (DB)"]
+    top = db.rows("SELECT equipment_name, COUNT(*) FROM equipment_events WHERE occurred_at >= %s AND occurred_at < %s "
+                  "AND severity IN ('WARN', 'ERROR') GROUP BY equipment_name ORDER BY COUNT(*) DESC LIMIT 3", (d0, d1))
+    if top:
+        out.append(f"{label} 경고·오류가 가장 많은 장치: " + top_text(top, "건"))
+    last = db.rows("SELECT occurred_at, equipment_name, severity, details FROM equipment_events "
+                   "WHERE severity IN ('WARN', 'ERROR') ORDER BY occurred_at DESC LIMIT 3")
+    if last:
+        out.append("가장 최근 경고·오류: " + " / ".join(f"{when(t)} {n} {s} {str(m or '')[:40]}" for t, n, s, m in last))
+    return out
+
+
+def facts_orders(db, d0, d1, label):
+    rows = db.rows("SELECT order_status, COUNT(*), COALESCE(SUM(total_amount), 0) FROM orders "
+                   "WHERE received_at >= %s AND received_at < %s GROUP BY order_status", (d0, d1))
+    if rows is None:
+        return None
+    c = {s: (int(n), int(amt)) for s, n, amt in rows}
+    live = {s: v for s, v in c.items() if s != "canceled"}
+    n_all = sum(n for n, _ in live.values())
+    out = [f"{label} 주문 {n_all}건 (취소 {c.get('canceled', (0, 0))[0]}건 제외), 매출 {sum(a for _, a in live.values()):,}원"
+           + (": " + ", ".join(f"{ORDER_KO.get(s, s)} {n}건" for s, (n, _) in live.items()) if live else "")]
+    items = db.rows("SELECT i.product_id, SUM(i.quantity) FROM order_items i JOIN orders o ON o.order_no = i.order_no "
+                    "WHERE o.received_at >= %s AND o.received_at < %s AND o.order_status <> 'canceled' "
+                    "GROUP BY i.product_id ORDER BY SUM(i.quantity) DESC", (d0, d1))
+    if items:
+        out.append(f"{label} 상품별 수량: " + ", ".join(f"{p} {int(q)}개" for p, q in items))
+    todo = db.rows("SELECT order_status, COUNT(*) FROM orders WHERE order_status IN ('received', 'inspect') "
+                   "GROUP BY order_status")
+    if todo is not None:
+        t = dict(todo)
+        out.append(f"지금 처리할 주문(날짜 무관): 접수 {t.get('received', 0)}건, 출고 검사 {t.get('inspect', 0)}건")
+    q = db.rows("SELECT COUNT(*), COALESCE(SUM(answer IS NULL OR answer = ''), 0) FROM inquiries "
+                "WHERE asked_at >= %s AND asked_at < %s", (d0, d1))
+    open_q = db.rows("SELECT COUNT(*) FROM inquiries WHERE answer IS NULL OR answer = ''")
+    if q and open_q:
+        out.append(f"{label} 문의 {int(q[0][0])}건, 답변 안 한 문의(날짜 무관) {int(open_q[0][0])}건")
+    return out
+
+
+def facts_env(db):
+    rows = db.rows("SELECT e.metric, e.reading_value, e.measured_at FROM environment_readings e "
+                   "JOIN (SELECT metric, MAX(measured_at) AS t FROM environment_readings GROUP BY metric) m "
+                   "ON m.metric = e.metric AND m.t = e.measured_at")
+    if rows is None:
+        return None
+    if not rows:
+        return ["환경 측정 기록 없음 (DB)"]
+    seen = {}
+    for metric, v, t in rows:
+        seen.setdefault(metric, (v, t))
+    return ["최근 환경 측정: " + ", ".join(
+        f"{METRIC_KO.get(m, (m, ''))[0]} {float(v):g}{METRIC_KO.get(m, (m, ''))[1]} ({when(t)})" for m, (v, t) in seen.items())]
+
+
+def build_facts(text, topics, state, events, devices, db, now=None):
+    """→ 근거 줄 목록. 숫자는 모두 여기서 계산"""
+    d0, d1, label = qa_period(text, now)
+    facts, live = [], []                                    # live = 지금 MQTT 상태
+    if {"general", "grade"} & set(topics):
+        live += facts_line(state)
+    if {"general", "device"} & set(topics):
+        live += facts_devices(devices)
+    if "general" in topics or topics[0] in ("grade", "device"):
+        facts, live = live, []                               # 지금 상태를 묻는 질문은 상태를 앞에
+    db_parts = [("grade", lambda: facts_grades(db, d0, d1, label)), ("defect", lambda: facts_defects(db, d0, d1, label)),
+                ("defect", lambda: facts_grades(db, d0, d1, label) if "grade" not in topics else []),
+                ("event", lambda: facts_events(db, d0, d1, label)), ("order", lambda: facts_orders(db, d0, d1, label)),
+                ("env", lambda: facts_env(db))]
+    need_db = [f for k, f in db_parts if k in topics]
+    if need_db and db is None:
+        facts.append("DB 조회 안 됨 (읽기 계정 설정 없음) — 주문·하루 통계·이벤트 기록은 답할 수 없음")
+    elif need_db:
+        for f in need_db:
+            got = f()
+            if got is None:
+                facts.append(f"DB 조회 실패: {db.error}")
+                break
+            facts += got
+    if "event" in topics and (db is None or db.error) and events:
+        facts.append("최근 이벤트(MQTT): " + " / ".join(f"{e.get('level')} {e.get('device', '')} {e.get('message')}"
+                                                     for e in list(events)[-5:]))
+    seen, out = set(), []
+    for f in facts + live:
+        if f not in seen:
+            seen.add(f)
+            out.append(f)
+    return out[:QA_MAX_FACTS]
+
+
+NUM = re.compile(r"\d+(?:[.,]\d+)*")
+QTY = re.compile(r"(\d[\d,.]*)\s*(건|개|%|원)")
+QTY_AFTER = re.compile(r"\s*(?:은|는|이|가|도|로|으로|에서|:)?\s*(?:총\s*|모두\s*|각각\s*)?\(?(\d[\d,.]*)\s*(건|개|%|원)")
+
+
+def qty_key(n, unit):
+    """'1,200원' → '1200원'. 건·개는 모델이 섞어 쓰므로 같게 봄"""
+    return n.replace(",", "") + ("개" if unit == "건" else unit)
+
+
+def fact_pairs(facts):
+    """근거의 'A 3개', '긁힘 46건' 같은 (이름 → 수량들). 'A 비율 60%'는 A에 60%"""
+    pairs = {}
+    for f in facts:
+        for seg in re.split(r",\s*|:\s*|\s*[(/—]\s*|\)", f):
+            m = re.match(r"^\s*(.+?)\s*(?:비율\s*)?(\d[\d,.]*)\s*(건|개|%|원)", seg)
+            if m and m.group(1).strip():
+                pairs.setdefault(m.group(1).strip(), set()).add(qty_key(m.group(2), m.group(3)))
+    return pairs
+
+
+def number_problems(reply, facts, question):
+    """→ 문제 목록 (빈 목록이면 통과). 작은 모델이 숫자를 지어내거나 다른 항목에 붙이는 것 막기
+    ① 답의 숫자가 모두 근거·질문에 있음 ② 'N건·N개·N%·N원'은 근거에 같은 단위로 있음
+    ③ 근거의 이름(A, 긁힘, env …) 바로 뒤(15자 안) 수량이 그 이름의 수량임"""
+    src = " ".join(facts) + " " + question
+    allowed = {a.replace(",", "") for a in NUM.findall(src)}
+    probs = [f"근거에 없는 숫자 {n}" for n in NUM.findall(reply) if n.replace(",", "") not in allowed]
+    qty = {qty_key(n, u) for n, u in QTY.findall(src)}
+    probs += [f"근거에 없는 수량 {n}{u}" for n, u in QTY.findall(reply) if qty_key(n, u) not in qty]
+    pairs = fact_pairs(facts)
+    for name, vals in pairs.items():
+        pat = (r"(?<![A-Za-z0-9_-])" + re.escape(name) + r"(?![A-Za-z0-9_-])") if name.isascii() else re.escape(name)
+        for m in re.finditer(pat, reply):
+            # 이름 바로 뒤(조사·'총'만 사이에)의 수량만 그 이름의 것으로 봄: 'admin-01로 총 2건', '긁힘이 46건'
+            q = QTY_AFTER.match(reply, m.end())
+            if q and qty_key(q.group(1), q.group(2)) not in vals:
+                probs.append(f"'{name}'은 {q.group(1)}{q.group(2)}가 아님")
+    return list(dict.fromkeys(probs))
+
+
+def compose_answer(llm, question, facts):
+    """→ (답 문장, 모델 문장을 썼는지). 숫자 검사에 두 번 걸리면 근거 첫 줄로 답"""
+    fallback = f"{facts[0]}. 자세한 숫자는 아래 근거를 보세요." if facts else "답할 자료가 없습니다."
+    if not facts or llm is None:
+        return fallback, False
+    user = "[근거]\n" + "\n".join(f"- {f}" for f in facts) + f"\n\n작업자의 질문: {question}"
+    for _ in range(2):                                     # 숫자가 틀리면 이유를 붙여 한 번 더
+        plan, _ms = llm.plan([{"role": "system", "content": QA_SYSTEM}, {"role": "user", "content": user}], QA_SCHEMA)
+        reply = str(plan.get("reply") or "").replace("**", "").strip()
+        if plan.get("intent") == "error" or not reply:
+            break
+        probs = number_problems(reply, facts, question)
+        if not probs:
+            return reply, True
+        log(f"  답 숫자 검사 걸림: {', '.join(probs[:3])} — {reply[:80]}")
+        user += (f"\n\n방금 답 '{reply}'은 틀렸다: {', '.join(probs[:3])}. "
+                 "[근거]의 숫자를 그 항목 그대로 다시 써서, 계산이나 비율을 새로 만들지 말고 다시 답하라.")
+    return fallback, False
+
+
 # ───────────────────────── 에이전트
 class Agent:
-    def __init__(self, llm, line, device_on):
-        self.llm, self.line, self.device_on = llm, line, device_on
+    def __init__(self, llm, line, device_on, db=None):
+        self.llm, self.line, self.device_on, self.db = llm, line, device_on, db
         self.system = make_system(device_on)
         self.replan_q = queue.Queue()
         self.exec = Executor(line, self.on_fail) if line else None
@@ -804,6 +1178,10 @@ class Agent:
         if is_urgent(request):                                    # LLM 지연·환각 없이 바로
             return {"intent": "urgent", "steps": [{"action": "estop"}],
                     "reply": "급한 말이라 바로 비상정지합니다."}, [{"action": "estop"}], [], 0.0, False
+        if not feedback and (topics := qa_topics(request)):           # 질문 → 읽기만, 실행할 단계 없음
+            t0 = time.monotonic()
+            plan = self.answer(request, topics, line_state, events, devices)
+            return plan, [], [], (time.monotonic() - t0) * 1000, False
         ctx = build_context(line_state, events, devices, self.device_on)
         plan, ms = self.think_grounded(request, ctx, mode, feedback)
         steps, problems = validate(plan, mode, devices, self.device_on)
@@ -817,6 +1195,14 @@ class Agent:
                 return plan2, steps2, [], total, True
             return plan2, [], problems2, total, True
         return plan, steps, [], total, False
+
+    def answer(self, request, topics, line_state, events, devices):
+        """질문 → 코드가 근거(숫자)를 만들고 모델은 문장만. 답 뒤에 근거 줄을 붙임"""
+        facts = build_facts(request, topics, line_state, events, devices, self.db)
+        reply, used = compose_answer(self.llm, request, facts)
+        log(f"  질문({', '.join(topics)}) 근거 {len(facts)}줄, {'모델 문장' if used else '근거 문장(모델 답 버림)'}")
+        text = reply + ("\n\n근거\n" + "\n".join(f"· {f}" for f in facts) if facts else "")
+        return {"intent": "question", "steps": [], "reply": text}
 
     def on_fail(self, request, steps, i, reason):
         self.replan_q.put((request, f"{i}단계 {step_text(steps[i - 1])} 실패: {reason}"))
@@ -1011,6 +1397,12 @@ TESTS = [
     ("idle", {"agv": "home"}, "AGV 돌아오게 해", [[]]),
     ("running", {}, "벨트 꺼", [["pause"], []]),
     ("estop", {"agv": "estop"}, "AGV 비상정지 풀어", [["agv_reset"], ["reset", "agv_reset"]]),
+    # v9 질문 (읽기만 → 실행할 단계 없음)
+    ("running", {}, "오늘 주문 몇 건이야?", [[]]),
+    ("running", {}, "지금 라인 상황 요약해 줘", [[]]),
+    ("idle", {}, "최근 7일 불량 원인 분석해 줘", [[]]),
+    ("idle", {}, "어제 경고 많이 난 장치 알려줘", [[]]),
+    ("idle", {}, "AGV 지금 어디 있어?", [[]]),
 ]
 
 
@@ -1034,7 +1426,7 @@ def run_tests(agent):
 
 
 def main():
-    p = argparse.ArgumentParser(description="로컬 LLM 라인 에이전트 (System2) v8")
+    p = argparse.ArgumentParser(description="로컬 LLM 라인 에이전트 (System2) v9")
     p.add_argument("--model", default=DEFAULT_MODEL)
     p.add_argument("--test", action="store_true", help="라인 없이 상태별 예시 시험")
     p.add_argument("--dry", action="store_true", help="상태만 받고 명령은 보내지 않음")
@@ -1048,8 +1440,10 @@ def main():
     llm = LLMClient(a.model, make_schema(device_on), a.base_url, a.api_key)
     llm.check()
     print(f"모델: {a.model}  점검 명령 {'켬' if device_on else '끔'}  (첫 답은 모델을 불러오느라 느릴 수 있음)")
+    db, db_note = DbReader.load()
+    print(f"질문용 DB(읽기 전용): {db_note if db else '안 씀 — ' + db_note}")
     if a.test:
-        run_tests(Agent(llm, None, device_on))
+        run_tests(Agent(llm, None, device_on, db))
         return
     holder = {}
     try:
@@ -1065,7 +1459,7 @@ def main():
     log(f"라인 상태: {MODE_KO.get(line.mode(), line.mode())}")
     if device_on and line.snapshot()[2] is None:
         log("⚠ server/devices를 아직 못 받음 → 장치 상태를 몰라서 점검 명령은 검사에서 막힘 (central_server 확인)")
-    agent = Agent(llm, line, device_on)
+    agent = Agent(llm, line, device_on, db)
     if not a.serve:
         agent.loop()
         return

@@ -46,20 +46,46 @@
                 <ItemsControl ItemsSource="{Binding Rows}" Margin="12,8" Focusable="False">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate DataType="{x:Type local:AssistantRow}">
+                            <StackPanel Margin="0,0,0,14">
+                            <!-- 내 말 (오른쪽 말풍선) -->
+                            <StackPanel HorizontalAlignment="Right" MaxWidth="640">
+                                <TextBlock HorizontalAlignment="Right" Foreground="{StaticResource Brush.SubText}" FontSize="11">
+                                    <Run Text="{Binding Who, Mode=OneWay}"/>
+                                    <Run Text="  "/>
+                                    <Run Text="{Binding Time, Mode=OneWay}" FontFamily="{StaticResource Font.Readout}"/>
+                                </TextBlock>
+                                <Border Background="{StaticResource Brush.Frame}" CornerRadius="12,12,2,12" Padding="12,7" Margin="0,2,0,0"
+                                        HorizontalAlignment="Right">
+                                    <TextBlock Text="{Binding Question}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"
+                                               Foreground="{StaticResource Brush.FrameText}"/>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- 올라마 답 (왼쪽: 얼굴 + 말풍선) -->
+                            <DockPanel Margin="0,6,60,0">
+                                <Border x:Name="Avatar" DockPanel.Dock="Left" Width="44" Height="44" CornerRadius="22" Background="White"
+                                        BorderBrush="{StaticResource Brush.Rule}" BorderThickness="1" Margin="0,0,8,0"
+                                        VerticalAlignment="Top" ClipToBounds="True" RenderTransformOrigin="0.5,0.5"
+                                        ToolTip="올라마 (로컬 AI 도우미)">
+                                    <Border.RenderTransform>
+                                        <TranslateTransform x:Name="AvatarMove"/>
+                                    </Border.RenderTransform>
+                                    <!-- 그림(50x60)의 흰 여백을 잘라 얼굴 부분(가운데 48x48)만 원에 꽉 채움 -->
+                                    <Ellipse RenderOptions.BitmapScalingMode="HighQuality">
+                                        <Ellipse.Fill>
+                                            <ImageBrush ImageSource="pack://application:,,,/DepalAdmin.Feature.Assistant;component/Assets/ollama.png"
+                                                        ViewboxUnits="Absolute" Viewbox="1.5,6.5,48,48" Stretch="UniformToFill"/>
+                                        </Ellipse.Fill>
+                                    </Ellipse>
+                                </Border>
                             <Border x:Name="Card" Background="{StaticResource Brush.Panel}" BorderBrush="{StaticResource Brush.Rule}"
-                                    BorderThickness="4,1,1,1" Padding="12,8" Margin="0,0,0,10">
+                                    BorderThickness="4,1,1,1" CornerRadius="2,12,12,12" Padding="12,8" HorizontalAlignment="Left" MinWidth="260">
                                 <StackPanel>
                                     <DockPanel>
-                                        <TextBlock DockPanel.Dock="Right" x:Name="StateLabel" Text="{Binding StateText}"
+                                        <TextBlock DockPanel.Dock="Right" x:Name="StateLabel" Text="{Binding StateText}" Margin="16,0,0,0"
                                                    FontWeight="SemiBold" Foreground="{StaticResource Brush.SubText}"/>
-                                        <TextBlock Foreground="{StaticResource Brush.SubText}" FontSize="11">
-                                            <Run Text="{Binding Who, Mode=OneWay}"/>
-                                            <Run Text="  "/>
-                                            <Run Text="{Binding Time, Mode=OneWay}" FontFamily="{StaticResource Font.Readout}"/>
-                                        </TextBlock>
+                                        <TextBlock Text="올라마" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Brush.SubText}"/>
                                     </DockPanel>
-
-                                    <TextBlock Text="{Binding Question}" FontSize="15" FontWeight="SemiBold" Margin="0,4,0,0" TextWrapping="Wrap"/>
 
                                     <TextBlock Text="{Binding Answer}" TextWrapping="Wrap" Margin="0,6,0,0"
                                                Visibility="{Binding Answer, Converter={StaticResource TextToVis}}"/>
@@ -112,9 +138,26 @@
                                     </ItemsControl>
                                 </StackPanel>
                             </Border>
+                            </DockPanel>
+                            </StackPanel>
                             <DataTemplate.Triggers>
                                 <DataTrigger Binding="{Binding Log.Count}" Value="0">
                                     <Setter TargetName="LogList" Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                                <!-- 생각 중: 올라마가 살짝 들썩임 -->
+                                <DataTrigger Binding="{Binding State}" Value="thinking">
+                                    <DataTrigger.EnterActions>
+                                        <BeginStoryboard x:Name="ThinkBob">
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="AvatarMove" Storyboard.TargetProperty="Y"
+                                                                 From="0" To="-4" Duration="0:0:0.4" AutoReverse="True" RepeatBehavior="Forever"/>
+                                            </Storyboard>
+                                        </BeginStoryboard>
+                                    </DataTrigger.EnterActions>
+                                    <DataTrigger.ExitActions>
+                                        <StopStoryboard BeginStoryboardName="ThinkBob"/>
+                                    </DataTrigger.ExitActions>
+                                    <Setter TargetName="StateLabel" Property="FontStyle" Value="Italic"/>
                                 </DataTrigger>
                                 <DataTrigger Binding="{Binding State}" Value="plan">
                                     <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource Brush.Warn}"/>
