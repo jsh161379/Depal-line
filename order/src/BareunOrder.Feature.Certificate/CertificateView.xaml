@@ -1,6 +1,7 @@
 ﻿<UserControl x:Class="BareunOrder.Feature.Certificate.CertificateView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:summary="clr-namespace:BareunOrder.Feature.Certificate.Summary">
     <!-- 담당: 유동호 — F6 검사 성적서 및 주문 관리 기간 보고서(일일/주간/월간) -->
     <UserControl.Resources>
         <Style x:Key="PeriodDateBox" TargetType="DatePicker">
@@ -540,6 +541,9 @@
                                 <Button DockPanel.Dock="Right" Content="보고서 인쇄 · PDF" Style="{StaticResource Btn.Primary}"
                                         VerticalAlignment="Center" Command="{Binding PrintPeriodReportCommand}" />
                             </DockPanel>
+
+                            <!-- [LLM 요약] 요약 문장 칸 (Summary 폴더). 제거 시 이 줄과 위 xmlns:summary를 지운다 -->
+                            <summary:PeriodSummaryPanel DockPanel.Dock="Top" DataContext="{Binding Summary}" />
 
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                                           HorizontalAlignment="Stretch">

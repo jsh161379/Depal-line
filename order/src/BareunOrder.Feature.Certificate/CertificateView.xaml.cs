@@ -23,7 +23,7 @@ public partial class CertificateView : UserControl {
         }
         if (!vm.IsReportTab) return;
 
-        var doc = OrderPeriodReportPrinter.BuildDocument(vm.ReportBundle, vm.OperatorName);
+        var doc = OrderPeriodReportPrinter.BuildDocument(vm.ReportBundle, vm.OperatorName, vm.Summary.PrintText, vm.Summary.PrintNote);   // [LLM 요약]
         doc.PageWidth = double.NaN;
         doc.ColumnWidth = double.NaN;
         ReportPreviewViewer.Document = doc;

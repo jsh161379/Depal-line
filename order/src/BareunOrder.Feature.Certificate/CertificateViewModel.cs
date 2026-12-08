@@ -5,6 +5,7 @@ using BareunOrder.Core.Comm;
 using BareunOrder.Core.Data;
 using BareunOrder.Core.Models;
 using BareunOrder.Core.Settings;
+using BareunOrder.Feature.Certificate.Summary;   // [LLM 요약]
 using BareunOrder.Feature.Stats;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -92,6 +93,9 @@ public sealed partial class CertificateViewModel : ObservableObject {
 
     public event Action? ReportBundleChanged;
 
+    /// <summary>[LLM 요약] 보고서 요약 문장 칸 (Summary 폴더). 제거 시 이 속성과 [LLM 요약] 표시 줄을 지운다.</summary>
+    public PeriodSummaryViewModel Summary { get; } = new();   // [LLM 요약]
+
     public string OperatorName => string.IsNullOrWhiteSpace(_settings.Operator) ? "담당자" : _settings.Operator.Trim();
     public string IssuedDateText => DateTime.Now.ToString("yyyy-MM-dd");
 
@@ -125,6 +129,7 @@ public sealed partial class CertificateViewModel : ObservableObject {
             RefreshReportBundle();
         };
 
+        Summary.ConfirmedChanged += () => ReportBundleChanged?.Invoke();   // [LLM 요약] 확정·취소 → 미리보기 다시 그림
         RefreshReportBundle();
     }
 
@@ -302,6 +307,7 @@ public sealed partial class CertificateViewModel : ObservableObject {
 
     private void RefreshReportBundle(bool forceNotify = false) {
         ReportBundle = OrderPeriodReportPrinter.BuildBundle(_store.Orders, CurrentPeriodKind, _effectiveStart, _effectiveEnd);
+        Summary.SetBundle(ReportBundle);   // [LLM 요약] 기간·숫자가 바뀌면 이전 요약을 지움
         if (IsReportTab || forceNotify)
             ReportBundleChanged?.Invoke();
     }
@@ -311,7 +317,7 @@ public sealed partial class CertificateViewModel : ObservableObject {
         RefreshReportBundle();
         if (ReportBundle == null) return;
         try {
-            OrderPeriodReportPrinter.PrintBundle(ReportBundle, OperatorName);
+            OrderPeriodReportPrinter.PrintBundle(ReportBundle, OperatorName, Summary.PrintText, Summary.PrintNote);   // [LLM 요약]
         } catch (Exception ex) {
             MessageBox.Show($"보고서 출력 중 오류가 발생했습니다.\n{ex.Message}", "주문 관리 보고서", MessageBoxButton.OK, MessageBoxImage.Error);
         }

@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
 using BareunOrder.Core.Models;
+using BareunOrder.Feature.Certificate.Summary;   // [LLM 요약]
 using BareunOrder.Feature.Stats;
 
 namespace BareunOrder.Feature.Certificate;
@@ -200,11 +201,12 @@ public static class OrderPeriodReportPrinter {
             Regions: regions);
     }
 
-    public static void PrintBundle(PeriodReportBundle bundle, string operatorName) {
+    /// <param name="summary">[LLM 요약] 확정된 요약 문장 (없으면 null → 요약 칸 없음)</param>
+    public static void PrintBundle(PeriodReportBundle bundle, string operatorName, string? summary = null, string summaryNote = "") {
         var dlg = new PrintDialog();
         if (dlg.ShowDialog() != true) return;
 
-        var doc = BuildDocument(bundle, operatorName);
+        var doc = BuildDocument(bundle, operatorName, summary, summaryNote);   // [LLM 요약]
         doc.PageWidth = dlg.PrintableAreaWidth > 0 ? dlg.PrintableAreaWidth : PageWidth;
         doc.PageHeight = dlg.PrintableAreaHeight > 0 ? dlg.PrintableAreaHeight : PageHeight;
         doc.ColumnWidth = doc.PageWidth;
@@ -213,7 +215,7 @@ public static class OrderPeriodReportPrinter {
         dlg.PrintDocument(((IDocumentPaginatorSource)doc).DocumentPaginator, title);
     }
 
-    public static FlowDocument BuildDocument(PeriodReportBundle bundle, string operatorName) {
+    public static FlowDocument BuildDocument(PeriodReportBundle bundle, string operatorName, string? summary = null, string summaryNote = "") {
         var now = bundle.Now;
         var previous = bundle.Previous;
         var hasPrev = bundle.HasPreviousData;
@@ -256,6 +258,8 @@ public static class OrderPeriodReportPrinter {
             new[] { "비교 기간", $"{prevLabel} ({bundle.PreviousRangeText})", "작성자", writer },
             new[] { "집계 기준", "접수일 기준 (취소 주문 매출·팩 제외)", "발행 시각", DateTime.Now.ToString("yyyy-MM-dd HH:mm", Ko) },
         }));
+
+        PeriodSummaryPrintBlock.AddTo(doc, summary, summaryNote);   // [LLM 요약] 확정한 요약만 1번 표 앞에
 
         // ── 1. 기간 요약 (합계 · 평균 · 전기 대비 통합) ──
         Heading(doc, $"{section++}. 기간 요약 (합계 · 평균 · {prevLabel} 대비)");
