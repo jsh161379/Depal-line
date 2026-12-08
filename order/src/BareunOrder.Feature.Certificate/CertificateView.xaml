@@ -542,22 +542,24 @@
                                         VerticalAlignment="Center" Command="{Binding PrintPeriodReportCommand}" />
                             </DockPanel>
 
-                            <!-- [LLM 요약] 요약 문장 칸 (Summary 폴더). 제거 시 이 줄과 위 xmlns:summary를 지운다 -->
-                            <summary:PeriodSummaryPanel DockPanel.Dock="Top" DataContext="{Binding Summary}" />
-
-                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                                          HorizontalAlignment="Stretch">
-                                <Border Background="White" Width="760" Margin="20" Padding="12" BorderBrush="{StaticResource Line}"
-                                        BorderThickness="1" HorizontalAlignment="Center">
-                                    <Border.Effect>
-                                        <DropShadowEffect BlurRadius="12" ShadowDepth="2" Opacity="0.15" />
-                                    </Border.Effect>
-                                    <FlowDocumentScrollViewer x:Name="ReportPreviewViewer"
-                                                              HorizontalAlignment="Stretch"
-                                                              VerticalScrollBarVisibility="Disabled"
-                                                              HorizontalScrollBarVisibility="Disabled"
-                                                              IsToolBarVisible="False" />
-                                </Border>
+                            <!-- 미리보기(FlowDocumentScrollViewer)·요약 입력칸이 휠을 가져가므로 PreviewMouseWheel에서 바깥 스크롤을 직접 움직인다 -->
+                            <ScrollViewer x:Name="ReportScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                                          HorizontalAlignment="Stretch" PreviewMouseWheel="ReportScroll_PreviewMouseWheel">
+                                <StackPanel>
+                                    <!-- [LLM 요약] 요약 문장 칸 (Summary 폴더) — 보고서와 같이 스크롤. 제거 시 이 줄과 위 xmlns:summary를 지운다 -->
+                                    <summary:PeriodSummaryPanel DataContext="{Binding Summary}" Width="{Binding ViewportWidth, ElementName=ReportScroll}" Margin="0,8,0,0" />
+                                    <Border Background="White" Width="760" Margin="20" Padding="12" BorderBrush="{StaticResource Line}"
+                                            BorderThickness="1" HorizontalAlignment="Center">
+                                        <Border.Effect>
+                                            <DropShadowEffect BlurRadius="12" ShadowDepth="2" Opacity="0.15" />
+                                        </Border.Effect>
+                                        <FlowDocumentScrollViewer x:Name="ReportPreviewViewer"
+                                                                  HorizontalAlignment="Stretch"
+                                                                  VerticalScrollBarVisibility="Disabled"
+                                                                  HorizontalScrollBarVisibility="Disabled"
+                                                                  IsToolBarVisible="False" />
+                                    </Border>
+                                </StackPanel>
                             </ScrollViewer>
                         </DockPanel>
                     </Grid>
