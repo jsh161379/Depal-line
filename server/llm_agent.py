@@ -796,7 +796,7 @@ QA_TOPICS = {
     "general": r"지금|상태|상황|현황|요약|정리|전체|어때|어떻",
 }
 # 물음표·'줄래?'만으로는 질문으로 보지 않음 ("로봇팔 2번 칸 집어 줄래?"는 제어)
-QA_ASK = re.compile(r"몇|얼마|어때|어떻|알려|요약|정리|분석|현황|상황|보여|뭐야|뭐\s*있|어디|있어|있나|됐어|됐나|했어|인가|이야")
+QA_ASK = re.compile(r"몇|얼마|어때|어떻|알려|요약|정리|분석|현황|상황|보여|뭐야|뭐\s*있|뭐가|무엇|어디|있어|있나|됐어|됐나|했어|인가|이야|많아|많았")
 QA_SYSTEM = (
     "너는 건전지 검사 라인의 안내 담당이다. 작업자의 질문에 [근거]에 있는 내용만 써서 한국어 1~3문장으로 답한다.\n"
     "규칙: 숫자는 [근거]에 있는 숫자를 그대로 쓰고, 새로 더하거나 나누거나 지어내지 않는다. "
@@ -928,7 +928,7 @@ def facts_line(state):
     total = sum(c.values())
     if total:
         out.append(f"이번 회차 판정 {total}개: " + ", ".join(f"{GRADE_KO.get(k, k)} {v}개" for k, v in c.items())
-                   + f" (A 비율 {pct(c.get('A', 0), total)})")
+                   + f" (A 비율 {pct(c.get('A', 0), total)}, 불량률 {pct(total - c.get('A', 0), total)})")
     elif state.get("run_id"):
         out.append("이번 회차 판정 0개")
     if state.get("on_belt"):
@@ -962,9 +962,10 @@ def facts_grades(db, d0, d1, label):
     if not total:
         return [f"{label} 라인에서 판정한 건전지 0개 (DB)"]
     runs = db.rows(f"SELECT COUNT(DISTINCT b.run_id) {LINE_RUN_SQL}", (d0, d1)) or [(0,)]
-    out = [f"{label} 판정 {total}개 (회차 {runs[0][0]}개, DB): "
+    # '회차 6개'는 모델이 '회차마다 6개'로 읽음 → '회차 6번'
+    out = [f"{label} 판정 {total}개 (회차 {runs[0][0]}번, DB): "
            + ", ".join(f"{GRADE_KO.get(k, k)} {v}개" for k, v in sorted(c.items(), key=lambda x: -x[1]))
-           + f" — A 비율 {pct(c.get('A', 0), total)}"]
+           + f" — A 비율 {pct(c.get('A', 0), total)}, 불량률 {pct(total - c.get('A', 0), total)}"]
     reasons = db.rows(f"SELECT b.result_reason, COUNT(*) {LINE_RUN_SQL} AND b.final_grade <> 'A' "
                       "AND b.result_reason IS NOT NULL GROUP BY b.result_reason ORDER BY COUNT(*) DESC LIMIT 3", (d0, d1))
     if reasons:
@@ -1051,7 +1052,7 @@ def build_facts(text, topics, state, events, devices, db, now=None):
     """→ 근거 줄 목록. 숫자는 모두 여기서 계산"""
     d0, d1, label = qa_period(text, now)
     facts, live = [], []                                    # live = 지금 MQTT 상태
-    if {"general", "grade"} & set(topics):
+    if "general" in topics or ("grade" in topics and label == "오늘"):   # 어제·7일을 물으면 이번 회차는 섞지 않음
         live += facts_line(state)
     if {"general", "device"} & set(topics):
         live += facts_devices(devices)
@@ -1062,6 +1063,9 @@ def build_facts(text, topics, state, events, devices, db, now=None):
                 ("event", lambda: facts_events(db, d0, d1, label)), ("order", lambda: facts_orders(db, d0, d1, label)),
                 ("env", lambda: facts_env(db))]
     need_db = [f for k, f in db_parts if k in topics]
+    if "general" in topics and any((state or {}).get("counts", {}).values()):
+        # 전체 요약은 이번 회차 수만: 오늘(DB) 수까지 주면 작은 모델이 둘을 섞음 ('6개 중 A 3개')
+        need_db = [f for k, f in db_parts if k in topics and k != "grade"]
     if need_db and db is None:
         facts.append("DB 조회 안 됨 (읽기 계정 설정 없음) — 주문·하루 통계·이벤트 기록은 답할 수 없음")
     elif need_db:
@@ -1076,6 +1080,8 @@ def build_facts(text, topics, state, events, devices, db, now=None):
                                                      for e in list(events)[-5:]))
     seen, out = set(), []
     for f in facts + live:
+        if "불량률" not in text:                                # 묻지 않으면 빼기 (모델이 다른 비율로 갖다 씀)
+            f = re.sub(r", 불량률 \d+%", "", f)
         if f not in seen:
             seen.add(f)
             out.append(f)
@@ -1085,6 +1091,7 @@ def build_facts(text, topics, state, events, devices, db, now=None):
 NUM = re.compile(r"\d+(?:[.,]\d+)*")
 QTY = re.compile(r"(\d[\d,.]*)\s*(건|개|%|원)")
 QTY_AFTER = re.compile(r"\s*(?:은|는|이|가|도|로|으로|에서|:)?\s*(?:총\s*|모두\s*|각각\s*)?\(?(\d[\d,.]*)\s*(건|개|%|원)")
+QTY_BEFORE = re.compile(r"(\d[\d,.]*)\s*(건|개|%|원)\s*(?:이|가|는|은|의)?\s*$")
 
 
 def qty_key(n, unit):
@@ -1112,6 +1119,11 @@ def number_problems(reply, facts, question):
     probs = [f"근거에 없는 숫자 {n}" for n in NUM.findall(reply) if n.replace(",", "") not in allowed]
     qty = {qty_key(n, u) for n, u in QTY.findall(src)}
     probs += [f"근거에 없는 수량 {n}{u}" for n, u in QTY.findall(reply) if qty_key(n, u) not in qty]
+    # 'N개 중 M개'는 두 수량이 같은 근거 줄에 있어야 함 (오늘 6개와 이번 회차 5개를 섞는 것 막기)
+    for n, m in re.findall(r"(\d[\d,.]*)\s*[개건]\s*중\s*(\d[\d,.]*)\s*[개건]", reply):
+        if not any({qty_key(n, "개"), qty_key(m, "개")} <= {qty_key(a, u) for a, u in QTY.findall(f)} for f in facts):
+            probs.append(f"{n}개 중 {m}개는 근거 한 줄에 같이 없음")
+    probs += [f"'{x}'는 근거에 없는 나눠 말하기" for x in re.findall(r"각각\s*\d[\d,.]*\s*[개건]씩", reply)]
     pairs = fact_pairs(facts)
     for name, vals in pairs.items():
         pat = (r"(?<![A-Za-z0-9_-])" + re.escape(name) + r"(?![A-Za-z0-9_-])") if name.isascii() else re.escape(name)
@@ -1120,6 +1132,10 @@ def number_problems(reply, facts, question):
             q = QTY_AFTER.match(reply, m.end())
             if q and qty_key(q.group(1), q.group(2)) not in vals:
                 probs.append(f"'{name}'은 {q.group(1)}{q.group(2)}가 아님")
+            # 이름 바로 앞의 수량도 그 이름의 것: '6개 중 5개가 A'
+            b = QTY_BEFORE.search(reply, 0, m.start())
+            if not q and b and qty_key(b.group(1), b.group(2)) not in vals:
+                probs.append(f"'{name}'은 {b.group(1)}{b.group(2)}가 아님")
     return list(dict.fromkeys(probs))
 
 
