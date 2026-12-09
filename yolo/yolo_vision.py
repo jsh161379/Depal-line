@@ -119,8 +119,8 @@ CAM_TIMEOUT_SEC = 1.0            # 이 시간 넘게 새 화면이 없으면 카
 CHECK_WAIT_MAX_SEC = 10.0        # --check: 카메라마다 첫 화면이 올 때까지 기다리는 최대 시간
 
 # WPF용 MJPEG. 실제 검사 모드에서만 켜며 Camera.latest()의 최신 화면을 재사용한다.
-# localhost에만 열어 외부 네트워크에는 노출하지 않는다.
-MJPEG_HOST = "127.0.0.1"
+# LAN 송출 허용: 방화벽에서 승인된 관리자 PC만 접근하도록 제한한다.
+MJPEG_HOST = "0.0.0.0"
 MJPEG_PORT = 8080
 MJPEG_MAX_FPS = 10.0
 MJPEG_JPEG_QUALITY = 80
@@ -411,17 +411,43 @@ def make_mjpeg_handler(cameras, routes):
     from http.server import BaseHTTPRequestHandler
     from urllib.parse import urlsplit
 
+    # One cache per camera, shared by all HTTP clients.
+    # No background encoding when nobody is viewing.
+    states = {
+        name: {"lock": threading.Lock(), "jpg": None, "t": 0.0, "next": 0.0}
+        for name in cameras
+    }
+
+    def latest_jpeg(cam_name):
+        import cv2
+        state = states[cam_name]
+        with state["lock"]:
+            now = time.monotonic()
+            if now >= state["next"]:
+                state["next"] = now + 1.0 / MJPEG_MAX_FPS
+                frame, captured_at = cameras[cam_name].latest(newer_than=state["t"])
+                if frame is not None and now - captured_at <= MJPEG_STALE_SEC:
+                    ok, encoded = cv2.imencode(
+                        ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), MJPEG_JPEG_QUALITY]
+                    )
+                    if ok:
+                        state["jpg"], state["t"] = encoded.tobytes(), captured_at
+            if time.monotonic() - state["t"] > MJPEG_STALE_SEC:
+                return None, 0.0
+            return state["jpg"], state["t"]
+
     class MjpegHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
 
-        def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler 규약
+        def do_GET(self):
             endpoint = urlsplit(self.path).path.strip("/")
             cam_name = routes.get(endpoint)
-            cam = cameras.get(cam_name) if cam_name else None
-            if cam is None:
+            if cam_name not in cameras:
                 self.send_error(404, "camera stream not found")
                 return
 
+            # Slow clients cannot hold the shared cache lock during socket writes.
+            self.connection.settimeout(3.0)
             self.send_response(200)
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
             self.send_header("Pragma", "no-cache")
@@ -429,39 +455,28 @@ def make_mjpeg_handler(cameras, routes):
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.end_headers()
 
-            import cv2
             period = 1.0 / MJPEG_MAX_FPS
             last_t = 0.0
-            next_at = time.monotonic()
+            last_sent = time.monotonic()
             try:
                 while True:
-                    now = time.monotonic()
-                    if now < next_at:
-                        time.sleep(next_at - now)
-                    started = time.monotonic()
-                    next_at = max(next_at + period, started)
-
-                    frame, captured_at = cam.latest(newer_than=last_t)
-                    if frame is None or started - captured_at > MJPEG_STALE_SEC:
-                        continue                    # 끊긴 카메라의 마지막 화면을 계속 내보내지 않는다.
-                    ok, encoded = cv2.imencode(
-                        ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), MJPEG_JPEG_QUALITY]
-                    )
-                    if not ok:
-                        continue
-                    last_t = captured_at
-                    jpg = encoded.tobytes()
-                    self.wfile.write(b"--frame\r\n")
-                    self.wfile.write(b"Content-Type: image/jpeg\r\n")
-                    self.wfile.write(f"Content-Length: {len(jpg)}\r\n\r\n".encode("ascii"))
-                    self.wfile.write(jpg)
-                    self.wfile.write(b"\r\n")
-                    self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                pass                        # WPF 화면 전환·종료에 따른 정상 연결 해제
+                    jpg, captured_at = latest_jpeg(cam_name)
+                    if jpg is not None and captured_at > last_t:
+                        header = ("--frame\r\nContent-Type: image/jpeg\r\n"
+                                  f"Content-Length: {len(jpg)}\r\n\r\n").encode("ascii")
+                        self.wfile.write(header + jpg + b"\r\n")
+                        self.wfile.flush()
+                        last_t = captured_at
+                        last_sent = time.monotonic()
+                    elif time.monotonic() - last_sent > 5.0:
+                        # Reconnect through the existing WPF retry logic.
+                        return
+                    time.sleep(period)
+            except (OSError, TimeoutError):
+                pass
 
         def log_message(self, fmt, *args):
-            return                         # 프레임 요청마다 기본 HTTP 로그를 남기지 않는다.
+            return
 
     return MjpegHandler
 
