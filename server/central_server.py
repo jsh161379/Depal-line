@@ -132,7 +132,7 @@ class CentralServer:
         devices = []
         for d in self.devices.values():
             info = d.info
-            if d.name == "arm1" and self.pallet_camera_ip:
+            if d.name == "arm1" and not info.get("pallet_camera_ip") and self.pallet_camera_ip:
                 info = {**info, "pallet_camera_ip": self.pallet_camera_ip}
             devices.append({
                 "name": d.name,
