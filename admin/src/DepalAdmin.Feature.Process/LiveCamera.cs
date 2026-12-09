@@ -45,6 +45,15 @@ public partial class LiveCamera : ObservableObject
         _ui = Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
     }
 
+    partial void OnUrlChanged(string value)
+    {
+        if (_viewers == 0) return;
+        Stop();
+        Frame = null;
+        _framesThisSecond = 0;
+        Start();
+    }
+
     public bool IsRunning => _cts != null;
 
     public void AddViewer()
@@ -89,7 +98,8 @@ public partial class LiveCamera : ObservableObject
     }
 
     /// <summary>화면 스레드에서 실행. 그사이 꺼졌으면(Stop) 무시</summary>
-    private void Post(Action a) => _ui.InvokeAsync(() => { if (IsRunning) a(); });
+    private void Post(CancellationToken ct, Action a) =>
+        _ui.InvokeAsync(() => { if (!ct.IsCancellationRequested) a(); });
 
     private async Task RunAsync(CancellationToken ct)
     {
@@ -97,17 +107,17 @@ public partial class LiveCamera : ObservableObject
         {
             try
             {
-                Post(() => SetStatus("연결 중", "warn"));
+                Post(ct, () => SetStatus("연결 중", "warn"));
                 using var resp = await Http.GetAsync(Url, HttpCompletionOption.ResponseHeadersRead, ct);
                 resp.EnsureSuccessStatusCode();
                 await using var stream = await resp.Content.ReadAsStreamAsync(ct);
                 await ReadFramesAsync(stream, ct);
-                Post(() => SetStatus("끊김", "offline"));
+                Post(ct, () => SetStatus("끊김", "offline"));
             }
             catch (OperationCanceledException) { break; }
             catch
             {
-                Post(() => SetStatus("끊김", "offline"));
+                Post(ct, () => SetStatus("끊김", "offline"));
             }
 
             try { await Task.Delay(RetryMs, ct); }
@@ -153,12 +163,12 @@ public partial class LiveCamera : ObservableObject
                 Buffer.BlockCopy(buf, end + 2, buf, 0, rest);
                 len = rest;
 
-                ShowJpeg(jpeg);
+                ShowJpeg(jpeg, ct);
             }
         }
     }
 
-    private void ShowJpeg(byte[] jpeg)
+    private void ShowJpeg(byte[] jpeg, CancellationToken ct)
     {
         BitmapImage bmp;
         try
@@ -172,7 +182,7 @@ public partial class LiveCamera : ObservableObject
         }
         catch { return; }   // 깨진 한 장은 건너뜀
 
-        Post(() =>
+        Post(ct, () =>
         {
             Frame = bmp;
             _lastFrameAt = DateTime.Now;

@@ -4,18 +4,21 @@ REM  start_line_test.bat - integration test: start everything
 REM  with ONE double-click (real devices, no fake devices)
 REM
 REM  Opens one titled window per program (tab title / window title):
-REM    DEPAL-WIN SERVER  run_all.py --no-fake --no-db --env-port COM5 --agv
+REM    DEPAL-WIN SERVER  run_all.py --no-fake --env-port COM5 --agv
 REM                      (broker, central server, controller, env Uno, monitor)
 REM    DEPAL-WIN MEGA    mega_bridge_v3.py --port COM3 --show
 REM    DEPAL-WIN YOLO    ..\yolo\yolo_vision.py --show
-REM    DEPAL-WIN AGV     agv_relay.py --port COM7
+REM    DEPAL-WIN AGV     agv_relay.py --port COM7   (only with the agv option)
 REM    DEPAL-WIN CMD     line_cmd_window.bat (type start/pause/stop/estop/reset...)
 REM  + admin program (DepalAdmin.exe), order program optional
 REM
 REM  Stop everything: stop_line_test.bat
 REM
 REM  Options (add after the file name in cmd, or in a shortcut):
-REM    noagv    no AGV relay, and the controller does not send AGV commands
+REM    agv      also start the AGV relay on this PC (agv_relay.py, COM7).
+REM             Default: OFF - the AGV is relayed by another PC (192.168.1.82);
+REM             two relays share the name agv and the AGV shows offline.
+REM    noagv    the controller does not send AGV commands (and no AGV relay)
 REM    noyolo   no YOLO window
 REM    nomega   no Mega bridge
 REM    noapps   do not open the admin program
@@ -29,6 +32,7 @@ set ENV_PORT=COM5
 set MEGA_PORT=COM3
 set AGV_PORT=COM7
 set USE_AGV=1
+set AGV_RELAY=0
 set USE_YOLO=1
 set USE_MEGA=1
 set OPEN_ADMIN=1
@@ -38,6 +42,7 @@ REM ==================================================
 
 :args
 if "%~1"=="" goto argsdone
+if /i "%~1"=="agv"    set AGV_RELAY=1
 if /i "%~1"=="noagv"  set USE_AGV=0
 if /i "%~1"=="noyolo" set USE_YOLO=0
 if /i "%~1"=="nomega" set USE_MEGA=0
@@ -76,7 +81,7 @@ if errorlevel 1 (
 )
 
 REM 1) server side: broker, central server, controller, env Uno relay, monitor
-set RUNALL_OPTS=--no-fake --no-db --env-port %ENV_PORT%
+set RUNALL_OPTS=--no-fake --env-port %ENV_PORT%
 if "%USE_AGV%"=="1" set RUNALL_OPTS=%RUNALL_OPTS% --agv
 echo  [1] SERVER : python run_all.py %RUNALL_OPTS%
 start "DEPAL-WIN SERVER" /D "%SRV%" cmd /k "title DEPAL-WIN SERVER & python run_all.py %RUNALL_OPTS%"
@@ -116,12 +121,13 @@ if "%USE_YOLO%"=="1" (
   timeout /t 1 /nobreak >nul
 ) else echo  [3] YOLO   : skipped
 
-REM 4) AGV bluetooth relay
-if "%USE_AGV%"=="1" (
+REM 4) AGV bluetooth relay (only with the agv option)
+if "%USE_AGV%"=="0" set AGV_RELAY=0
+if "%AGV_RELAY%"=="1" (
   echo  [4] AGV    : python agv_relay.py --port %AGV_PORT%
   start "DEPAL-WIN AGV" /D "%SRV%" cmd /k "title DEPAL-WIN AGV & python agv_relay.py --port %AGV_PORT%"
   timeout /t 1 /nobreak >nul
-) else echo  [4] AGV    : skipped
+) else echo  [4] AGV    : skipped - relayed by another PC, add agv to start it here
 
 REM 4b) line command window (test use: same ui/cmd as the admin buttons)
 if "%OPEN_CMD%"=="1" (

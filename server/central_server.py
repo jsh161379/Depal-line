@@ -37,8 +37,11 @@ PENDING_MAX = 1000               # 브로커가 끊긴 동안 보관할 이벤�
 
 import asyncio
 import contextlib
+import ipaddress
 import json
 import secrets
+import socket
+import subprocess
 import sys
 import time
 import uuid
@@ -79,6 +82,7 @@ class DeviceInfo:
     last_seq: int | None = None
     info: dict = field(default_factory=dict)   # 마지막 하트비트의 추가 정보
     appeared: float = field(default_factory=time.monotonic)   # 목록에 처음 나타난 시각 (기다리는 장치는 서버 시작 시각)
+    connected_once: bool = False       # 이번 서버 실행에서 status/online을 실제로 받았는가
 
 
 def to_text(payload) -> str:
@@ -94,6 +98,7 @@ class CentralServer:
         self.client: aiomqtt.Client | None = None
         self.hb_seq = 0
         self.started = time.monotonic()
+        self.pallet_camera_ip: str | None = None
         self.pending: deque[str] = deque(maxlen=PENDING_MAX)   # 아직 발행 못 한 이벤트(JSON)
 
     # ---------- 이벤트: 화면 출력 + server/events 발행 ----------
@@ -126,12 +131,15 @@ class CentralServer:
         now = time.monotonic()
         devices = []
         for d in self.devices.values():
+            info = d.info
+            if d.name == "arm1" and self.pallet_camera_ip:
+                info = {**info, "pallet_camera_ip": self.pallet_camera_ip}
             devices.append({
                 "name": d.name,
                 "status": d.status,
                 "age_sec": None if d.last_seen is None else round(now - d.last_seen, 1),
                 "last_seq": d.last_seq,
-                "info": d.info,
+                "info": info,
             })
         body = json.dumps({"run_id": self.run_id, "ts": now_str(), "devices": devices},
                           ensure_ascii=False)
@@ -190,16 +198,16 @@ class CentralServer:
         text = text.strip().lower()
         if text == "offline":
             if retained:
-                # 서버가 켜지기 전에 이미 꺼져 있던 장치 (브로커에 남아 있던 기록)
-                if dev.status == "unknown":
-                    dev.status = "offline"
-                    await self.event(name, "INFO", "서버 시작 전부터 꺼져 있던 장치")
-                    await self.publish_snapshot()
+                # 이전 실행에서 남은 retained offline은 이번 실행의 연결 끊김 증거가 아니다.
+                # 첫 heartbeat/online 전에는 '확인 전'을 유지해 시작 직후 가짜 끊김을 막는다.
+                return
             elif dev.status != "offline":
                 dev.status = "offline"
                 await self.event(name, "ERROR", "연결 끊김 (LWT 또는 종료 알림 수신)")
                 await self.publish_snapshot()
         elif text == "online" and not retained:
+            dev.connected_once = True
+            dev.appeared = time.monotonic()
             await self.event(name, "INFO", "브로커에 접속함, 하트비트 기다리는 중")
 
     # ---------- 동시에 돌아가는 일 3가지 ----------
@@ -221,6 +229,41 @@ class CentralServer:
             await self.client.publish(f"hb/{SERVER_NAME}", body, qos=0)
             await asyncio.sleep(HB_INTERVAL_SEC)
 
+    @staticmethod
+    def resolve_pallet_camera_ip() -> str | None:
+        try:
+            if sys.platform == "win32":
+                # The upstream DNS resolver can answer .local with an unrelated public IP.
+                result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                         "Resolve-DnsName -Name arm1.local -Type A -QuickTimeout "
+                                         "-LlmnrNetbiosOnly -ErrorAction SilentlyContinue | "
+                                         "Select-Object -ExpandProperty IPAddress"],
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                        encoding="ascii", errors="replace", timeout=6,
+                                        creationflags=subprocess.CREATE_NO_WINDOW)
+                candidates = result.stdout.splitlines()
+            else:
+                candidates = [row[4][0] for row in socket.getaddrinfo("arm1.local", None,
+                              family=socket.AF_INET, type=socket.SOCK_STREAM)]
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        for candidate in candidates:
+            try:
+                ip = ipaddress.IPv4Address(candidate.strip())
+            except ValueError:
+                continue
+            if ip.is_private and not (ip.is_loopback or ip.is_link_local or ip.is_unspecified):
+                return str(ip)
+        return None
+
+    async def discover_pallet_camera(self):
+        while True:
+            ip = await asyncio.to_thread(self.resolve_pallet_camera_ip)
+            if ip and ip != self.pallet_camera_ip:
+                self.pallet_camera_ip = ip
+                await self.publish_snapshot()
+            await asyncio.sleep(10)
+
     async def watch_timeouts(self):
         while True:
             now = time.monotonic()
@@ -229,10 +272,9 @@ class CentralServer:
                 if dev.status == "offline":
                     continue
                 if dev.last_seen is None:
-                    # 목록에 나타난 뒤 OFFLINE_AFTER_SEC 동안 하트비트가 한 번도 안 온 장치.
-                    # 서버 시작 시각이 아니라 장치가 나타난 시각부터 센다 → 서버가 켜진 뒤 새로 접속한 장치
-                    # (status 직후 첫 하트비트가 오기 전 1초 남짓한 틈)에 잘못 경고하지 않음
-                    if dev.status == "unknown" and now - dev.appeared >= OFFLINE_AFTER_SEC:
+                    # 서버 시작 때 목록에만 등록된 장치는 실제 접속 이력이 없으므로 '확인 전' 유지.
+                    # 이번 실행에서 online을 보낸 뒤에도 heartbeat가 없을 때만 끊김으로 판정한다.
+                    if dev.connected_once and dev.status == "unknown" and now - dev.appeared >= OFFLINE_AFTER_SEC:
                         dev.status = "offline"
                         await self.event(dev.name, "WARN", f"{OFFLINE_AFTER_SEC:g}초 동안 하트비트를 한 번도 받지 못함")
                         changed = True
@@ -271,6 +313,7 @@ class CentralServer:
                             tg.create_task(self.receive_messages())
                             tg.create_task(self.send_heartbeat())
                             tg.create_task(self.watch_timeouts())
+                            tg.create_task(self.discover_pallet_camera())
                     finally:
                         # Ctrl+C로 정상 종료할 때는 LWT가 안 나가므로 직접 offline 알림
                         with contextlib.suppress(Exception):

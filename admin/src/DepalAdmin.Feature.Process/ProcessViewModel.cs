@@ -1,4 +1,6 @@
 using System.Collections.ObjectModel;
+using System.Net;
+using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -48,6 +50,7 @@ public partial class ProcessViewModel : ObservableObject
     /// <summary>아래 환경 센서 칸 (온습도 그래프 · 가스 감시) — 조시현, EnvMonitorViewModel.cs. 맨 위 공정 흐름 머리에 한 줄 요약도</summary>
     public EnvMonitorViewModel Env { get; }
 
+    private readonly LiveCamera _palletCamera;
     private readonly DispatcherTimer _cameraTimer;
     private bool _viewing;
 
@@ -87,6 +90,7 @@ public partial class ProcessViewModel : ObservableObject
         var urls = CameraConfig.Load(settings.UseFakeMqtt ? null : settings.BrokerHost);
         foreach (var (key, title) in CameraConfig.Order)
             Cameras.Add(new LiveCamera(key, title, urls[key]));
+        _palletCamera = Cameras.Single(c => c.Key == "pallet");
         _cameraTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _cameraTimer.Tick += (_, _) => { var now = DateTime.Now; foreach (var c in Cameras) c.Tick(now); };
         _cameraTimer.Start();
@@ -173,6 +177,13 @@ public partial class ProcessViewModel : ObservableObject
     /// </summary>
     private void ApplyDevices(IReadOnlyDictionary<string, DeviceInfo> devices)
     {
+        if (devices.TryGetValue("arm1", out var arm) &&
+            arm.Extra.TryGetValue("pallet_camera_ip", out var host) &&
+            IPAddress.TryParse(host, out var address) && address.AddressFamily == AddressFamily.InterNetwork)
+        {
+            _palletCamera.Url = new UriBuilder("http", address.ToString(), 8080, "pallet").Uri.AbsoluteUri;
+        }
+
         _realAgvState = null;
         if (!devices.TryGetValue("agv", out var agv) || agv.State is "unknown" or "")
         {
