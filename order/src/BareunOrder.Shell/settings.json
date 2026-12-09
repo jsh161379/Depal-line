@@ -3,11 +3,17 @@
   // false: 서버 PC Mosquitto에 붙어 홈페이지 주문과 라인 메시지(chat/messages)를 받는다
   "UseFakeOrders": false,
 
-  "MqttHost": "127.0.0.1",
+  // 서버 PC 주소 (12/09: 우리 팀 서버 PC로 기본값을 넣어 두어, 받자마자 아이디·비밀번호만 넣고 로그인)
+  // 서버 PC IP가 바뀌면 여기와 아래 MySqlConnection의 Server= 두 곳을 같이 바꾼다
+  "MqttHost": "192.168.1.9",
   "MqttPort": 1883,
   "MqttClientId": "order_admin",
   "MqttUser": null,
   "MqttPassword": null,
+
+  // 켤 때 주문·재고·성적서·계정을 읽는 DB (읽기 전용 계정 ui_reader)
+  // 12/09 팀 결정: 팀 안에서만 쓰므로 설정 파일 없이 켜지게 기본값에 넣음 (저장소가 공개라 비밀번호가 보인다는 점은 감수)
+  "MySqlConnection": "Server=192.168.1.9;Port=3306;Database=aa_battery_inspection;User ID=ui_reader;Password=1234;",
 
   "Operator": "관리자",
   "PlaySound": true,

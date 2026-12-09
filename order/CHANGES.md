@@ -99,3 +99,10 @@
 ## v5.2 (11/24, 조시현) — 주문 대기 A는 판매 중인 상품만
 - F3 "주문 대기에 필요한 A"(359)가 표의 주문 대기 팩 합(344)보다 15 많았음 → 판매 중지 충전지(aar2)·목록에 없는 옛 상품(aa8 등, 팩당 개수를 몰라 1로 셈)이 든 옛 시험 주문까지 라인 A로 셈
 - Core `LineSupplyReader.PendingNeed`: 접수·출고 검사 주문 중 판매 중인 상품(`Products.OnSale`) 줄만 셈 → F3 표 합계와 같아짐
+
+## v5.3 (12/09, 김초아) — 받자마자 아이디·비밀번호만으로 로그인
+- `Shell/settings.json` 기본값을 팀 서버 PC로: `MqttHost` 127.0.0.1 → 192.168.1.9, `MySqlConnection`(ui_reader) 추가
+- 그동안은 `MySqlConnection`이 settings.local.json에만 있어서, 새로 받은 PC는 로그인 창 없이 DB 없이 켜지거나 메모장으로 JSON을 고쳐야 했음
+- 팀 안에서만 쓰므로 기본값에 넣기로 함. 저장소가 공개라 ui_reader(읽기 전용) 비밀번호가 보이는 점은 감수
+- 서버 PC IP가 바뀌면 settings.json의 `MqttHost`와 `MySqlConnection`의 `Server=` 두 곳을 같이 바꾼다
+- 개인 PC에 settings.local.json이 있으면 그 파일이 먼저 읽히므로, 거기 값이 틀리면 그 파일을 지우면 된다
