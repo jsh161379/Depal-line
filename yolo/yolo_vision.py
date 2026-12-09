@@ -12,6 +12,8 @@ vision/result를 퍽 하나당 1건 보낸다. 서버 PC에서 돈다. client_id
     앞·뒤에서 건전지를 못 찾으면 status failed (error low_confidence)
   - 같은 퍽 중복 방지: 화면 안 물체를 이전 화면과 짝지어 기준선 통과를 한 번만 셈 + 최소 간격(MIN_GAP_SEC)
   - cmd/yolo scan_pallet: 팔레트 카메라가 정해지기 전까지는 "가득 찬 팔레트에서 집어 간 칸을 뺀 목록"으로 답함
+    (12/09) 라인이 대기(idle)일 때 시작(ui/cmd start)하면 항상 가득 찬 팔레트로 봄 → 중간에 끊고 다시 시작해도 0,0부터
+            예전에는 팔레트가 다 비었을 때만 새 팔레트로 봐서, 중간에 끊으면 다음 회차가 집다 만 칸부터 이어서 집었음
   - 1초마다 hb/yolo (카메라별 상태 cams 포함), 끊기면 status/yolo offline (LWT)
 
 모델 자리
@@ -772,6 +774,7 @@ class Vision:
         self.pallet = set(self.all_cells)
         self.pick_cmds: dict[str, int] = {}
         self.pick_cells: dict[str, tuple] = {}   # cmd_id → 칸 (pick 실패 때 목록에 되돌림)
+        self.line_mode: str | None = None        # server/line의 mode (idle일 때 온 start만 새 팔레트로 봄)
 
     # ----- 준비 -----
     def setup(self):
@@ -997,9 +1000,14 @@ class Vision:
                 cell = self.pick_cells.pop(msg["cmd_id"], None)
                 if cell in self.all_cells:       # 못 집은 칸(no_puck 등)은 다음 회차에 다시 시도
                     self.pallet.add(cell)
-        elif topic == "ui/cmd" and msg.get("action") == "start" and not self.pallet:
+        elif topic == "server/line":
+            self.line_mode = msg.get("mode")
+        elif topic == "ui/cmd" and msg.get("action") == "start" and self.line_mode in (None, "idle"):
+            # 회차 도중에 온 start는 컨트롤러가 무시하므로 팔레트도 그대로 둠
             self.pallet = set(self.all_cells)
-            log("[yolo] 새 팔레트로 봄 (팔레트 카메라 정해지기 전 임시)")
+            self.pick_cmds.clear()
+            self.pick_cells.clear()
+            log("[yolo] 새 팔레트로 봄 → 0,0부터 (팔레트 카메라 정해지기 전 임시)")
 
     async def handler(self, action, params):
         if action == "scan_pallet":
@@ -1010,7 +1018,7 @@ class Vision:
     async def run(self):
         await run_device("yolo", self.handler, host=BROKER_HOST, port=BROKER_PORT,
                          info_fn=lambda: {"cams": self.cam_state(), "fake": bool(self.a.fake)},
-                         extra_topics=("cmd/arm1", "res/arm1", "ui/cmd"), on_extra=self.on_extra,
+                         extra_topics=("cmd/arm1", "res/arm1", "ui/cmd", "server/line"), on_extra=self.on_extra,
                          extra_tasks=(self.judge_loop,), log=log)
 
 

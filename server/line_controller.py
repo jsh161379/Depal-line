@@ -223,6 +223,9 @@ class LineController:
         self.estop_pressed: set[str] = set()
         self.estop_source = None
         self.estop_button = None
+        self.arm_active = None                 # 로봇팔 1이 하는 중인 동작 (동작, 퍽 번호) — 비상정지 때 퍽을 든 채인지 알기 위함
+        self.arm_holding = None                # 로봇팔 1이 들고 있는 퍽 번호
+        self.estop_note = None                 # 비상정지 때 남긴 주의 (해제 뒤 화면 message에 보여 줌)
         self.last_seq = {"yolo": None, "mega": None}
 
     # ---------- 발행 ----------
@@ -365,10 +368,13 @@ class LineController:
         picked_at = now_str()
         while True:
             await self.set_step("pick")
+            self.arm_active = ("pick", bid)
             try:
                 data = await self.send("arm1", "pick", {"cell": cell, "hold": True}, battery_id=bid)
+                self.arm_active = None
                 break
             except CmdError as e:
+                self.arm_active = None
                 await self.event("ERROR", f"#{bid} pick 실패 ({e.kind}: {e.detail})")
                 choice = await self.wait_operator("pick 실패 — resume: 다시 시도 / skip: 이 건전지 포기")
                 if choice == "skip":
@@ -376,6 +382,7 @@ class LineController:
                     return
                 await self.event("INFO", f"#{bid} pick 다시 시도")
         if data.get("holding"):
+            self.arm_holding = bid
             await self.set_step("hold", f"#{bid} 들고 대기 — 앞 퍽이 측정 자리에 오면 놓음")
             waited = time.monotonic()
             while not self.place_ready() and not self.stop_requested:
@@ -387,14 +394,18 @@ class LineController:
                 await self.event("INFO", f"#{bid} {time.monotonic() - waited:.1f}초 기다린 뒤 놓음")
             while True:
                 await self.set_step("place")
+                self.arm_active = ("place", bid)
                 try:
                     await self.send("arm1", "place", battery_id=bid)
+                    self.arm_active = self.arm_holding = None
                     break
                 except CmdError as e:
+                    self.arm_active = None
                     await self.event("ERROR", f"#{bid} place 실패 ({e.kind}: {e.detail})")
                     choice = await self.wait_operator("place 실패 — resume: 다시 놓기 / skip: 이 건전지 포기(손으로 빼기)")
                     if choice == "skip":
                         await self.event("WARN", f"#{bid} 놓기를 건너뜀 (칸 {cell}, 결과 기록 안 함)")
+                        self.arm_holding = None
                         return
         self.belt.append(Puck(bid, cell, picked_at))
         await self.set_step("running")
@@ -710,6 +721,12 @@ class LineController:
         await self.event("ERROR", message)
         if already:
             return
+        if self.arm_active or self.arm_holding:
+            act, bid = self.arm_active or ("hold", self.arm_holding)
+            ko = {"pick": "집는 중", "place": "놓는 중", "hold": "들고 대기 중"}[act]
+            self.estop_note = f"로봇팔 1이 #{bid} 퍽을 {ko}에 멈춤 — 손에 쥔 퍽을 빼 주세요"
+            await self.event("WARN", self.estop_note)
+        self.arm_active = self.arm_holding = None
         if self.belt:
             await self.event("WARN", f"벨트 위에 있던 퍽 {[p.bid for p in self.belt]}은 결과 없이 정리됨 (작업자가 회수)")
             self.belt.clear()
@@ -743,7 +760,11 @@ class LineController:
                                                      "RESET_CONFIRMED", "원점 복귀 완료"))
         self.estop_source = self.estop_button = None
         self.mode = "idle"
-        await self.set_step("idle")
+        note = "비상정지 해제 — 로봇팔·벨트의 퍽을 치우고 팔레트를 확인한 뒤 시작"
+        if self.estop_note:
+            note = f"{self.estop_note}. {note}"
+            self.estop_note = None
+        await self.set_step("idle", note)
 
     async def on_estop(self, ev):
         """event/estop: 실제 버튼 (Mega 중계가 발행)"""
