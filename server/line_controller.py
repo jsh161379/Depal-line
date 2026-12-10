@@ -795,7 +795,8 @@ class LineController:
     async def on_devices(self, snap):
         new = {d["name"]: d["status"] for d in snap.get("devices", [])}
         for d in WATCH_DEVICES:
-            if self.mode in ("running", "draining") and self.devices.get(d) == "ok" and new.get(d) in ("warn", "offline"):
+            # 규약: 끊김(offline)일 때만 일시정지. 지연(warn)은 짧게 흔들리다 복구되는 경우가 많아 이벤트만 남김
+            if self.mode in ("running", "draining") and self.devices.get(d) in ("ok", "warn") and new.get(d) == "offline":
                 await self.pause(f"{d} 상태 이상({new.get(d)}) — 확인 후 resume")
         self.devices = new
 
