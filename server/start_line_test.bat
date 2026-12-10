@@ -1,54 +1,51 @@
 @echo off
+setlocal
 REM ============================================================
-REM  start_line_test.bat - integration test: start everything
-REM  with ONE double-click (real devices, no fake devices)
+REM  start_line_test.bat - v27 e-stop resume integration test
+REM  One double-click starts the real-device test and the regular admin app.
 REM
 REM  Opens one titled window per program (tab title / window title):
-REM    DEPAL-WIN SERVER  run_all.py --no-fake --env-port COM5 --agv
+REM    DEPAL-WIN SERVER  run_all.py --no-fake --env-port COM5 --estop-resume
 REM                      (broker, central server, controller, env Uno, monitor)
 REM    DEPAL-WIN MEGA    mega_bridge_v3.py --port COM3 --show
 REM    DEPAL-WIN YOLO    ..\yolo\yolo_vision.py --show
 REM    DEPAL-WIN AGV     agv_relay.py --port COM7   (only with the agv option)
-REM    DEPAL-WIN CMD     line_cmd_window.bat (type start/pause/stop/estop/reset...)
 REM  + admin program (DepalAdmin.exe), order program optional
 REM
 REM  Stop everything: stop_line_test.bat
 REM
 REM  Options (add after the file name in cmd, or in a shortcut):
-REM    agv      also start the AGV relay on this PC (agv_relay.py, COM7).
-REM             Default: OFF - the AGV is relayed by another PC (192.168.1.82);
-REM             two relays share the name agv and the AGV shows offline.
+REM    agv      enable AGV and start its relay on this PC (agv_relay.py, COM7).
+REM             Leave off when another PC already runs that relay.
 REM    noagv    the controller does not send AGV commands (and no AGV relay)
 REM    noyolo   no YOLO window
 REM    nomega   no Mega bridge
 REM    noapps   do not open the admin program
 REM    order    also open the order program (BareunOrder.exe)
-REM    nocmd    no line command window
-REM  This file only adds windows; run_all.py and other team files are unchanged.
+REM  Requires arm1 v27 and a Mega bridge that supports keeping the queue.
 REM ============================================================
 
 REM ===== settings: change here if a port moves =====
 set ENV_PORT=COM5
 set MEGA_PORT=COM3
 set AGV_PORT=COM7
-set USE_AGV=1
+set USE_AGV=0
 set AGV_RELAY=0
 set USE_YOLO=1
 set USE_MEGA=1
 set OPEN_ADMIN=1
 set OPEN_ORDER=0
-set OPEN_CMD=1
 REM ==================================================
 
 :args
 if "%~1"=="" goto argsdone
+if /i "%~1"=="agv"    set USE_AGV=1
 if /i "%~1"=="agv"    set AGV_RELAY=1
 if /i "%~1"=="noagv"  set USE_AGV=0
 if /i "%~1"=="noyolo" set USE_YOLO=0
 if /i "%~1"=="nomega" set USE_MEGA=0
 if /i "%~1"=="noapps" set OPEN_ADMIN=0
 if /i "%~1"=="order"  set OPEN_ORDER=1
-if /i "%~1"=="nocmd"  set OPEN_CMD=0
 shift
 goto args
 :argsdone
@@ -62,9 +59,10 @@ set ORDER_EXE=%ROOT%\order\src\BareunOrder.Shell\bin\Debug\net8.0-windows\Bareun
 
 title DEPAL start
 echo.
-echo  DEPAL integration test - start
+echo  DEPAL v27 resume integration test - start
 echo  -------------------------------------------
 
+if exist "%LOCALAPPDATA%\Python\bin\python.exe" set "PATH=%LOCALAPPDATA%\Python\bin;%PATH%"
 where python >nul 2>&1
 if errorlevel 1 (
   echo  [X] python not found in PATH.
@@ -81,7 +79,14 @@ if errorlevel 1 (
 )
 
 REM 1) server side: broker, central server, controller, env Uno relay, monitor
-set RUNALL_OPTS=--no-fake --env-port %ENV_PORT%
+REM Refuse to reuse an existing broker, which may still have fake devices attached.
+powershell.exe -NoProfile -Command "$ErrorActionPreference = 'Stop'; if ([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq 1883 }) { exit 1 }"
+if errorlevel 1 (
+  echo  [X] Port 1883 must be free. Stop the earlier test or simulator before retrying.
+  pause
+  exit /b 1
+)
+set RUNALL_OPTS=--no-fake --env-port %ENV_PORT% --estop-resume --no-db --no-llm
 if "%USE_AGV%"=="1" set RUNALL_OPTS=%RUNALL_OPTS% --agv
 echo  [1] SERVER : python run_all.py %RUNALL_OPTS%
 start "DEPAL-WIN SERVER" /D "%SRV%" cmd /k "title DEPAL-WIN SERVER & python run_all.py %RUNALL_OPTS%"
@@ -128,14 +133,6 @@ if "%AGV_RELAY%"=="1" (
   start "DEPAL-WIN AGV" /D "%SRV%" cmd /k "title DEPAL-WIN AGV & python agv_relay.py --port %AGV_PORT%"
   timeout /t 1 /nobreak >nul
 ) else echo  [4] AGV    : skipped - relayed by another PC, add agv to start it here
-
-REM 4b) line command window (test use: same ui/cmd as the admin buttons)
-if "%OPEN_CMD%"=="1" (
-  if exist "%SRV%\line_cmd_window.bat" (
-    echo  [4b] CMD   : line_cmd_window.bat
-    start "DEPAL-WIN CMD" /D "%SRV%" cmd /k "title DEPAL-WIN CMD & line_cmd_window.bat"
-  ) else echo  [4b] CMD   : line_cmd_window.bat not found
-)
 
 REM 5) apps
 if "%OPEN_ADMIN%"=="1" (

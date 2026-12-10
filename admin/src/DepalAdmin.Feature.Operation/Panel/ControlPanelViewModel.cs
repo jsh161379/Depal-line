@@ -45,6 +45,14 @@ public partial class ControlPanelViewModel : ObservableObject {
 
     [ObservableProperty] private string _permissionHint = "";
     [ObservableProperty] private string _commandResult = "";
+    [ObservableProperty] private bool _resumeReady;
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(ResumeCommand), nameof(SkipCommand), nameof(ResetCommand))]
+    [NotifyPropertyChangedFor(nameof(ResetLabel))]
+    private bool _armRecoveryRequired;
+
+    public string ResetLabel => ArmRecoveryRequired && Mode != "estop" ? "로봇팔 복구" : "비상정지 해제";
+    partial void OnModeChanged(string value) => OnPropertyChanged(nameof(ResetLabel));
 
     public ControlPanelViewModel(ILineClient client, Session session) {
         _client = client;
@@ -79,6 +87,8 @@ public partial class ControlPanelViewModel : ObservableObject {
 
         Mode = line.Mode;
         Step = line.Step;
+        ResumeReady = line.ResumeReady;
+        ArmRecoveryRequired = line.ArmRecoveryRequired;
         UpdateStatusGuide(line.Message);
     }
 
@@ -127,7 +137,7 @@ public partial class ControlPanelViewModel : ObservableObject {
         // idle 또는 running 상태에서 서버가 남긴 안내/경고 메시지 표시 (ISA-101: 정상은 neutral 무채색)
         if (!string.IsNullOrWhiteSpace(lineMessage)) {
             StatusLevel = Mode == "idle" &&
-                          (lineMessage.Contains("실패") || lineMessage.Contains("못해") || lineMessage.Contains("이상"))
+                          (ArmRecoveryRequired || lineMessage.Contains("실패") || lineMessage.Contains("못해") || lineMessage.Contains("이상"))
                 ? "warn"
                 : "neutral";
             StatusGuide = lineMessage;
@@ -164,11 +174,20 @@ public partial class ControlPanelViewModel : ObservableObject {
     private Task PauseAsync() => SendAsync(UiActions.Pause, "일시정지");
 
     [RelayCommand(CanExecute = nameof(CanResume))]
-    private Task ResumeAsync() => SendAsync(UiActions.Resume, "재개");
+    private Task ResumeAsync() =>
+        !ResumeReady || Confirm("비상정지 뒤 작업을 이어서 진행합니다.\n\n" +
+                                "1. 비상정지 버튼이 완전히 복귀됐나요?\n" +
+                                "2. 로봇팔·벨트 주변에 사람이나 장애물이 없나요?\n" +
+                                "3. 정지 중 로봇팔이나 퍽의 위치를 바꾸지 않았나요?\n\n" +
+                                "확인을 누르면 로봇팔과 벨트가 움직일 수 있습니다.")
+            ? SendAsync(UiActions.Resume, ResumeReady ? "비상정지 뒤 재개" : "재개")
+            : Task.CompletedTask;
 
     [RelayCommand(CanExecute = nameof(CanStop))]
     private Task StopAsync() =>
-        Confirm("지금 회차를 끝냅니다.\n새 건전지는 더 올리지 않고, 벨트 위에 있는 건전지까지만 모두 분류한 뒤 멈춥니다.")
+        Confirm(Step == "resume_blocked"
+            ? "이어가기를 취소하고 회차를 끝냅니다.\n로봇팔이 움직이거나 집게가 열릴 수 있습니다. 현장에서 퍽과 장비 상태를 확인했나요?"
+            : "지금 회차를 끝냅니다.\n새 건전지는 더 올리지 않고, 벨트 위에 있는 건전지까지만 모두 분류한 뒤 멈춥니다.")
             ? SendAsync(UiActions.Stop, "회차 종료")
             : Task.CompletedTask;
 
@@ -179,33 +198,43 @@ public partial class ControlPanelViewModel : ObservableObject {
             : Task.CompletedTask;
 
     [RelayCommand(CanExecute = nameof(CanReset))]
-    private Task ResetAsync() =>
-        Confirm("비상정지를 해제하고 로봇팔과 컨베이어를 원점으로 복귀시킵니다.\n\n" +
+    private Task ResetAsync() {
+        if (Mode == "idle" && ArmRecoveryRequired)
+            return Confirm("로봇팔을 복구합니다. 팔이 움직이거나 집게가 열려 퍽이 떨어질 수 있습니다.\n" +
+                           "로봇팔 이동 경로와 집게 주변에 사람이 없는지 확인했나요?")
+                ? SendAsync(UiActions.Reset, "로봇팔 복구")
+                : Task.CompletedTask;
+        return Confirm("비상정지를 해제합니다. 빈손인 로봇팔은 원점으로 움직일 수 있습니다.\n" +
+                "퍽을 쥔 로봇팔은 상태만 확인하며, 이 명령만으로 작업을 재개하지 않습니다.\n\n" +
                 "1. 물리 비상정지 버튼을 돌려 복귀(해제)시켰나요?\n" +
                 "   (버튼이 눌려 있으면 서버에서 해제가 거부됩니다)\n" +
-                "2. 벨트 위에 남아 있던 퍽을 회수했고 주변에 사람이 없나요?")
+                "2. 로봇팔 이동 경로와 벨트 주변에 사람이 없나요?\n" +
+                "3. 이어가기 기능을 사용 중이면 벨트 위 퍽을 그대로 두었나요?")
             ? SendAsync(UiActions.Reset, "비상정지 해제")
             : Task.CompletedTask;
+    }
 
     // 1) 시작: 대기(idle) 상태에서만 가능 (장비 이상 시 서버가 거부 이벤트 반환)
-    private bool CanStart() => CanOperate && Mode == "idle";
+    private bool CanStart() => CanOperate && Mode == "idle" && !ArmRecoveryRequired;
 
     // 2) 일시정지: 가동 중(running) 또는 마무리 중(draining)에 가능
     private bool CanPause() => CanOperate && Mode is "running" or "draining";
 
     // 3) 재개: 일시정지(paused) 상태에서 가능 (일반 일시정지 및 wait_operator 재시도 모두 포함)
-    private bool CanResume() => CanOperate && Mode == "paused";
+    private bool CanResume() => CanOperate && Mode == "paused" && !ArmRecoveryRequired;
 
     // 4) 회차 종료: 가동 중(running) 또는 일시정지(paused) 상태에서 가능 (이미 draining 중이면 불필요)
-    private bool CanStop() => CanOperate && Mode is "running" or "paused";
+    private bool CanStop() =>
+        CanOperate && (Mode is "running" or "paused" || (Mode == "estop" && Step == "resume_blocked"));
 
     // 5) 건너뛰기: 작업자 선택 대기(paused + wait_operator)에서만 활성 (로봇팔 2 분류 실패 ARM2_FAILED는 제외)
     private bool CanSkip() =>
-        CanOperate && Mode == "paused" && Step == "wait_operator" &&
+        CanOperate && Mode == "paused" && Step == "wait_operator" && !ArmRecoveryRequired &&
         !StatusGuide.Contains("ARM2_FAILED", StringComparison.OrdinalIgnoreCase);
 
-    // 6) 비상정지 해제: 비상정지(estop) 상태이면서 이미 해제 진행 중(step == "reset")이 아닐 때만 가능
-    private bool CanReset() => CanOperate && Mode == "estop" && Step != "reset";
+    private bool CanReset() =>
+        CanOperate && Step is not ("reset" or "resume_blocked") &&
+        (Mode == "estop" || (Mode == "idle" && ArmRecoveryRequired));
 
     private static bool Confirm(string text) =>
         MessageBox.Show(text, "확인", MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK;

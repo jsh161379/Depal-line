@@ -11,7 +11,7 @@ public sealed class LineStatus
     /// <summary>idle / running / paused / draining / estop / manual</summary>
     public string Mode { get; set; } = "idle";
 
-    /// <summary>running / paused / draining / scan / pick / wait_operator / estop / reset</summary>
+    /// <summary>running / paused / draining / scan / pick / wait_operator / estop / reset / resume_ready</summary>
     public string? Step { get; set; }
 
     /// <summary>마지막으로 벨트에 올린 퍽 번호</summary>
@@ -36,6 +36,11 @@ public sealed class LineStatus
     public AgvInfo? Agv { get; set; }
 
     public string? Message { get; set; }
+
+    /// <summary>비상정지 reset 뒤, 장비 상태를 확인하고 작업자의 명시적 재개를 기다리는 중</summary>
+    public bool ResumeReady { get; set; }
+
+    public bool ArmRecoveryRequired { get; set; }
 
     public string? Ts { get; set; }
 

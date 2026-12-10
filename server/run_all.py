@@ -458,6 +458,7 @@ def main():
     ap.add_argument("--no-fake", action="store_true", help="가짜 로봇팔·가짜 Mega·가짜 YOLO·가짜 AGV를 켜지 않음")
     ap.add_argument("--no-fake-agv", action="store_true", help="가짜 AGV만 켜지 않음")
     ap.add_argument("--agv", action="store_true", help="컨트롤러가 AGV에 명령을 보냄 (실제 AGV 중계용)")
+    ap.add_argument("--estop-resume", action="store_true", help="비상정지 뒤 이어서 진행 (로봇팔 1 v27·Mega 중계 필요, 기본 꺼짐)")
     ap.add_argument("--no-db", action="store_true", help="DB 저장 프로그램을 켜지 않음")
     ap.add_argument("--estop-test", action="store_true", help=f"가짜 Mega가 {ESTOP_TEST_AT_SEC}초 뒤 비상정지")
     ap.add_argument("--all-a", action="store_true", help="(시험) 가짜 YOLO·가짜 Mega가 모든 건전지를 A로")
@@ -564,13 +565,15 @@ def main():
 
         # 2) 서버 쪽 프로그램
         plan = [("server", ["central_server.py"], HERE),
-                ("controller", ["line_controller.py"] + (["--agv"] if (a.agv or fake_agv) else []), HERE)]
+                ("controller", ["line_controller.py"] + (["--agv"] if (a.agv or fake_agv) else [])
+                  + (["--estop-resume"] if a.estop_resume else []), HERE)]
         if not a.no_db:
             plan.append(("db_writer", ["mqtt_db_writer.py"], HERE / "db"))
         if not a.no_fake:
             mega_args = (["fake_mega.py"] + (["--estop-at", str(ESTOP_TEST_AT_SEC)] if a.estop_test else [])
                          + (["--all-a"] if a.all_a else []))
-            plan += [("fake_arm1", ["fake_arm1.py"], HERE), ("fake_mega", mega_args, HERE)]
+            plan += [("fake_arm1", ["fake_arm1.py"] + (["--estop-resume"] if a.estop_resume else []), HERE),
+                     ("fake_mega", mega_args, HERE)]
             if not (a.yolo or a.yolo_fake):
                 plan.append(("fake_yolo", ["fake_yolo.py"] + (["--all-a"] if a.all_a else []), HERE))
             if fake_agv:

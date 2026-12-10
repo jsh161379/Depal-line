@@ -90,7 +90,8 @@ def show_devices(d: dict):
 MODE_VIEW = {"idle": (GRAY, "대기"), "running": (GREEN, "운전"), "paused": (YELLOW, "일시정지"),
              "draining": (CYAN, "마무리"), "estop": (RED, "비상정지")}
 STEP_KR = {"idle": "-", "running": "운전 중", "scan": "팔레트 인식", "pick": "퍽 올리기", "paused": "일시정지",
-           "draining": "벨트 비우는 중", "wait_operator": "작업자 확인 대기", "estop": "비상정지", "reset": "해제 중"}
+           "draining": "벨트 비우는 중", "wait_operator": "작업자 확인 대기", "resume_ready": "재개 확인 대기",
+           "estop": "비상정지", "reset": "해제 중"}
 last_line = None
 
 

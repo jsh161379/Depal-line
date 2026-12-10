@@ -27,6 +27,8 @@ public static class Labels
         "draining" => "벨트 비우는 중",
         "estop" => "비상정지",
         "reset" => "해제 중",
+        "resume_ready" => "재개 확인 대기",
+        "resume_blocked" => "재개 불가",
         // 이전 규약 (가짜 데이터 모드에서 아직 씀)
         "scan" => "팔레트 인식",
         "pick" => "퍽 올리기",

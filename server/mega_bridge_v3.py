@@ -164,6 +164,7 @@ class Bridge:
         self.resort: list = []                 # 재분류 게이트로 가는 번호
         self.gate_opened = False
         self.belt = "stop"
+        self.keep_queue = False                # 비상정지 뒤 이어가기: 다음 벨트 시작 때 Mega 대기열을 비우지 않음
 
     # ---------- 발행 ----------
     async def notify(self, ev, no=None, data=None):
@@ -178,6 +179,22 @@ class Bridge:
 
     def busy(self):
         return bool(self.plans or self.at_station or self.arm_fifo or self.arm_now or self.resort)
+
+    def resume_blocker(self):
+        """현재 펌웨어가 x 뒤에 이어갈 수 없는 공정이면 이유를 돌려준다.
+
+        측정 자리 이후 상태와 로봇팔 2 동작은 Mega의 x가 내부 단계를 버리므로,
+        중계 메모리만 보존해서는 안전하게 재개할 수 없다.
+        """
+        if self.arm_now:
+            return "arm2_active"
+        if self.arm_fifo:
+            return "arm2_queue"
+        if self.at_station:
+            return "measurement_active"
+        if self.resort or self.gate_opened:
+            return "diverter_active"
+        return None
 
     # ---------- 계획 → 글자 명령 ----------
     def send_flag(self):
@@ -345,16 +362,27 @@ class Bridge:
     def on_belt_run(self):
         self.stopping = False
         if not self.auto:
-            self.write("rqclear")
+            resuming = self.keep_queue
+            if not resuming:
+                self.write("rqclear")
+            self.keep_queue = False
             ok = self.write("p")
             self.auto = ok
+            if ok and resuming:
+                # Mega의 x/p가 YOLO 플래그를 지우므로, 아직 측정 자리에 오지 않은
+                # 첫 퍽의 계획 글자를 p 다음에 다시 보낸다.
+                self.flag_for = None
+                self.send_flag()
             return ok
         return self.write("1")
 
-    def stop_all(self):
+    def stop_all(self, keep=False):
         self.stopping = True
         self.auto = False
         ok = self.write("x")
+        if keep:                                # 이어가기: 계획·로봇팔 2 순서를 그대로 둠 (reset 뒤 이어서)
+            self.keep_queue = True
+            return ok
         self.plans.clear(); self.flag_for = None; self.at_station = None
         self.arm_fifo.clear(); self.arm_now = None; self.resort = []
         return ok
@@ -468,9 +496,14 @@ class Relay:
             ok = b.on_belt_run() if prm.get("run") else self.write("0")
             await self.reply(cmd_id, "done" if ok else "failed", None if ok else "serial_write")
         elif action == "estop":
-            ok = b.stop_all()
+            ok = b.stop_all(keep=bool(prm.get("keep")))
             await self.reply(cmd_id, "done" if ok else "failed", None if ok else "serial_write")
         elif action == "reset":
+            if prm.get("keep") and (why := b.resume_blocker()):
+                # station_conveyor_v2_19의 x는 위 단계들을 중단하고 재개 지점을 저장하지 않는다.
+                # 자동 원점/벨트 재가동보다 비상정지 상태를 유지하는 편이 안전하다.
+                await self.reply(cmd_id, "failed", f"resume_unsafe_{why}")
+                return
             self.reset_waiter = self.loop.create_future()
             self.write("reset")
             try:
@@ -478,7 +511,10 @@ class Relay:
             except asyncio.TimeoutError:
                 ok = None
             self.reset_waiter = None
-            if ok:
+            if ok and prm.get("keep"):
+                b.stopping = False              # 계획·대기열을 그대로 두고 비상정지만 풂 (이어가기)
+                await self.reply(cmd_id, "done")
+            elif ok:
                 b.reset_state()
                 self.write("rqclear")
                 await self.reply(cmd_id, "done")

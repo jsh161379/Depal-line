@@ -22,8 +22,10 @@
                 <StackPanel DockPanel.Dock="Top">
                     <TextBlock Text="{Binding StationName}" FontFamily="{StaticResource Font.Readout}"
                                FontSize="26" FontWeight="SemiBold" Foreground="{StaticResource Brush.FrameText}"/>
-                    <TextBlock Text="건전지 분류 라인 관리 스테이션" Foreground="{StaticResource Brush.FrameSub}"
-                               TextWrapping="Wrap" Margin="0,6,0,0"/>
+                    <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" Margin="0,6,0,0">
+                        <TextBlock Text="건전지 분류 라인 관리 스테이션" Foreground="{StaticResource Brush.FrameSub}"
+                                   TextWrapping="NoWrap"/>
+                    </Viewbox>
                 </StackPanel>
                 <TextBlock DockPanel.Dock="Bottom" Text="{Binding ConnectionHint}" VerticalAlignment="Bottom"
                            FontFamily="{StaticResource Font.Readout}" Foreground="{StaticResource Brush.FrameSub}"/>

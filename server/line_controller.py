@@ -58,6 +58,7 @@ RULE_EFFECTIVE_AT = "2026-12-02 00:00:00.000"
 GRADE_A = {"v_open_min": 1.50, "r_int_max": 0.9, "v_load_min": 1.40}
 R_INT_CONTACT = 3.0             # 이보다 크면 접촉 의심 → 재분류 (Mega RI_CONTACT)
 
+RESUME_ESTOP = False             # True면 비상정지 뒤 이어서 진행 (--estop-resume). 꺼져 있으면 기존 방식(회차 종료)
 USE_AGV = False                 # AGV가 준비되면 True (False면 출발 조건만 이벤트로 알림). 실행할 때 --agv를 붙여도 True
 AGV_BATCH = 6                   # A 몇 개마다 출발 (🟡 11/21 팀 결정: 팔레트 한 판 6개 = 6개입 한 팩)
 
@@ -226,6 +227,11 @@ class LineController:
         self.arm_active = None                 # 로봇팔 1이 하는 중인 동작 (동작, 퍽 번호) — 비상정지 때 퍽을 든 채인지 알기 위함
         self.arm_holding = None                # 로봇팔 1이 들고 있는 퍽 번호
         self.estop_note = None                 # 비상정지 때 남긴 주의 (해제 뒤 화면 message에 보여 줌)
+        self.inflight = None                   # 로봇팔 1이 다루는 중인 퍽 {bid, cell, picked_at} (비상정지 뒤 이어가기용)
+        self.resume_ctx = None                 # 비상정지 때 저장한 회차 상태 (RESUME_ESTOP일 때만)
+        self.resume_ready = False              # reset 뒤 작업자의 재개를 기다리는 중
+        self.resume_info = {}                  # 로봇팔 1 reset 응답 {resume, holding, placed}
+        self.resume_draining = False
         self.arm_stuck = False                 # 로봇팔 1이 퍽을 쥔 채라 pick을 거부 중 (사람이 빼고 reset 해야 풀림)
         self.last_seq = {"yolo": None, "mega": None}
 
@@ -265,6 +271,7 @@ class LineController:
                 "battery_id": self.battery_id or None, "counts": self.counts,
                 "on_belt": [p.bid for p in self.belt], "stations": self.stations(),
                 "agv": {"enabled": USE_AGV, "loaded": self.agv_loaded, "batch": AGV_BATCH, "state": self.agv_state},
+                "resume_ready": self.resume_ready, "arm_recovery_required": self.arm_stuck,
                 "message": self.message, "ts": now_str()}
         await self.publish("server/line", json.dumps(body, ensure_ascii=False), retain=True)
 
@@ -361,71 +368,94 @@ class LineController:
             if p.bid <= puck.bid:
                 p.at_station = True
 
-    async def pick(self, cell):
+    async def pick(self, cell, resume=None):
         """로봇팔 1이 퍽을 집어 놓기 직전에서 기다리다(hold), 앞 퍽이 측정 자리에 오면 놓음(place).
-        실패하면 작업자 선택 (다시 시도 / 건너뛰기)"""
-        self.battery_id += 1
-        bid = self.battery_id
-        picked_at = now_str()
-        while True:
+        실패하면 작업자 선택 (다시 시도 / 건너뛰기)
+        resume: 비상정지 뒤 이어가기 — None / "hold"(집던 퍽을 이어서) / "place"(놓던 퍽을 이어서) /
+                "placed"(이미 놓았음) / "repick"(빈손이라 같은 칸을 같은 번호로 다시 집기)"""
+        if resume and self.inflight:
+            bid, picked_at = self.inflight["bid"], self.inflight["picked_at"]
+        else:
+            self.battery_id += 1
+            bid = self.battery_id
+            picked_at = now_str()
+        self.inflight = {"bid": bid, "cell": cell, "picked_at": picked_at}
+        data = {"holding": True} if resume in ("place", "placed") else {}
+        while resume not in ("place", "placed"):
             await self.set_step("pick")
             self.arm_active = ("pick", bid)
             try:
-                data = await self.send("arm1", "pick", {"cell": cell, "hold": True}, battery_id=bid)
+                params = {"cell": cell, "hold": True} | ({"resume": True} if resume == "hold" else {})
+                data = await self.send("arm1", "pick", params, battery_id=bid)
                 self.arm_active = None
                 break
             except CmdError as e:
                 self.arm_active = None
                 await self.event("ERROR", f"#{bid} pick 실패 ({e.kind}: {e.detail})")
-                if "puck_in_gripper" in str(e.detail):     # 로봇팔 1 v26: 퍽을 쥔 채라 거부 → 칸을 쓰지 말고 사람이 풀게 함
+                if "puck_in_gripper" in str(e.detail) or "resume_required" in str(e.detail):
+                    # 로봇팔 1: 퍽을 쥔 채라 거부 → 칸을 쓰지 말고 사람이 풀게 함
                     self.arm_stuck = True
-                    msg = "로봇팔 1 집게에 퍽이 끼어 있음 — 퍽을 손으로 잡고 reset (집게가 열림) → resume: 다시 시도"
+                    msg = "로봇팔 1에 이전 상태가 남아 있습니다. [회차 종료] 후 [로봇팔 복구]를 선택하세요."
+                elif "no_resume_state" in str(e.detail):
+                    resume = None
+                    msg = "로봇팔 1이 이어가기 상태를 잃음 — 퍽을 치우고 resume: 처음부터 다시 집기 / skip: 이 건전지 포기"
                 else:
                     msg = "pick 실패 — resume: 다시 시도 / skip: 이 건전지 포기"
                 choice = await self.wait_operator(msg)
                 if choice == "skip":
                     await self.event("WARN", f"#{bid} 집기를 건너뜀 (칸 {cell}, 결과 기록 안 함)")
+                    self.inflight = None
                     return
                 await self.event("INFO", f"#{bid} pick 다시 시도")
-        if data.get("holding"):
+        if data.get("holding") and resume != "placed":
             self.arm_holding = bid
-            await self.set_step("hold", f"#{bid} 들고 대기 — 앞 퍽이 측정 자리에 오면 놓음")
-            waited = time.monotonic()
-            while not self.place_ready() and not self.stop_requested:
-                if self.mode == "paused":
-                    await self.resume_event.wait()
-                    continue
-                await asyncio.sleep(0.1)
-            if time.monotonic() - waited > 0.5:
-                await self.event("INFO", f"#{bid} {time.monotonic() - waited:.1f}초 기다린 뒤 놓음")
+            if resume != "place":
+                await self.set_step("hold", f"#{bid} 들고 대기 — 앞 퍽이 측정 자리에 오면 놓음")
+                waited = time.monotonic()
+                while not self.place_ready() and not self.stop_requested:
+                    if self.mode == "paused":
+                        await self.resume_event.wait()
+                        continue
+                    await asyncio.sleep(0.1)
+                if time.monotonic() - waited > 0.5:
+                    await self.event("INFO", f"#{bid} {time.monotonic() - waited:.1f}초 기다린 뒤 놓음")
+            place_params = {"resume": True} if resume == "place" else None
             while True:
                 await self.set_step("place")
                 self.arm_active = ("place", bid)
                 try:
-                    await self.send("arm1", "place", battery_id=bid)
+                    await self.send("arm1", "place", place_params, battery_id=bid)
                     self.arm_active = self.arm_holding = None
                     break
                 except CmdError as e:
                     self.arm_active = None
+                    place_params = None
                     await self.event("ERROR", f"#{bid} place 실패 ({e.kind}: {e.detail})")
                     choice = await self.wait_operator("place 실패 — resume: 다시 놓기 / skip: 이 건전지 포기(손으로 빼기)")
                     if choice == "skip":
                         await self.event("WARN", f"#{bid} 놓기를 건너뜀 (칸 {cell}, 결과 기록 안 함)")
                         self.arm_holding = None
+                        self.inflight = None
                         return
+        self.inflight = None
         self.belt.append(Puck(bid, cell, picked_at))
         await self.set_step("running")
 
-    async def run_cycle(self):
-        self.run_id = make_run_id()
-        self.battery_id = 0
-        self.belt.clear()
-        self.counts = {g: 0 for g in GRADES}
-        self.stop_requested = False
-        self.last_seq = {"yolo": None, "mega": None}
-        self.mode = "running"
-        await self.publish_rules()       # 이 회차 결과의 rule_version이 가리킬 기준값 (DB grading_rules)
-        await self.event("INFO", f"회차 시작 (run_id {self.run_id}, 판정 기준 {RULE_VERSION}, 벨트 위 최대 {MAX_ON_BELT}개)")
+    async def run_cycle(self, resume=False):
+        if resume:                       # 비상정지 뒤 이어가기: 회차 번호·벨트 위 퍽·개수는 그대로
+            self.mode = "running"
+            await self.event("INFO", "비상정지 뒤 이어서 진행")
+        else:
+            self.run_id = make_run_id()
+            self.battery_id = 0
+            self.belt.clear()
+            self.inflight = None
+            self.counts = {g: 0 for g in GRADES}
+            self.stop_requested = False
+            self.last_seq = {"yolo": None, "mega": None}
+            self.mode = "running"
+            await self.publish_rules()   # 이 회차 결과의 rule_version이 가리킬 기준값 (DB grading_rules)
+            await self.event("INFO", f"회차 시작 (run_id {self.run_id}, 판정 기준 {RULE_VERSION}, 벨트 위 최대 {MAX_ON_BELT}개)")
         await self.set_step("running")
         if not await self.send_belt(True):
             self.mode = "idle"
@@ -434,8 +464,14 @@ class LineController:
         cells: list = []
         scanned_empty = False
         last_feed = 0.0
+        drain_only = resume and self.resume_draining
         try:
-            while not self.stop_requested:
+            if resume and self.inflight and not drain_only:
+                r = self.resume_info or {}
+                how = "placed" if r.get("placed") else r.get("resume") if r.get("resume") in ("hold", "place") else "repick"
+                await self.pick(self.inflight["cell"], resume=how)
+                last_feed = time.monotonic()
+            while not self.stop_requested and not drain_only:
                 if self.mode == "paused":
                     await self.resume_event.wait()
                     continue
@@ -459,8 +495,10 @@ class LineController:
                 last_feed = time.monotonic()
         except StopRun:
             self.stop_requested = True
-        await self.event("INFO", "팔레트가 비었음 → 벨트 위 퍽을 모두 분류한 뒤 종료" if scanned_empty
-                         else "회차 종료 요청 → 벨트 위 퍽을 모두 분류한 뒤 종료")
+        if not drain_only:
+            await self.event("INFO", "팔레트가 비었음 → 벨트 위 퍽을 모두 분류한 뒤 종료" if scanned_empty
+                             else "회차 종료 요청 → 벨트 위 퍽을 모두 분류한 뒤 종료")
+        self.resume_draining = False
         await self.finish_run()
 
     async def finish_run(self):
@@ -487,7 +525,7 @@ class LineController:
         await self.event("INFO", f"회차 종료 — {sum(c.values())}개 ("
                          + ", ".join(f"{GRADE_KR[g]} {c[g]}" for g in GRADES) + ")")
         self.mode = "idle"
-        await self.set_step("idle")
+        await self.set_step("idle", "회차 종료 — 현장 확인 후 [로봇팔 복구]를 선택하세요." if self.arm_stuck else None)
 
     # ---------- YOLO 결과 ----------
     def check_seq(self, device, seq):
@@ -685,6 +723,9 @@ class LineController:
             if self.mode != "idle":
                 await self.event("WARN", f"start 무시 (지금 {self.mode})")
                 return
+            if self.arm_stuck:
+                await self.event("WARN", "start 거부: 현장 확인 후 [로봇팔 복구]를 완료하세요.")
+                return
             down = [d for d in WATCH_DEVICES if self.devices.get(d) not in (None, "ok")]
             if down:
                 # 관리자 패널이 "start 거부" 글자로 찾으므로 앞부분은 바꾸지 않는다
@@ -696,6 +737,20 @@ class LineController:
         elif a == "pause":
             if self.mode in ("running", "draining"):
                 await self.pause("작업자 일시정지")
+        elif a == "stop" and self.mode == "estop" and self.step == "resume_blocked":
+            if self.estop_pressed:
+                await self.event("WARN", "회차 취소 거부 — 물리 비상정지 버튼이 아직 눌려 있음")
+                return
+            await self.abort_resume("회차 종료")
+        elif a in ("resume", "skip", "stop") and self.resume_ready and self.mode == "paused":
+            if self.step == "reset":
+                return
+            if a == "resume":                        # 비상정지 해제 뒤 작업자가 재개를 누름 → 이어서
+                await self.start_resumed()
+            elif a == "stop":
+                await self.abort_resume("회차 종료")
+        elif a in ("resume", "skip") and self.arm_stuck:
+            await self.event("WARN", "로봇팔 복구 필요 — 먼저 [회차 종료]를 선택하세요.")
         elif a in ("resume", "skip", "stop"):
             if self.operator and not self.operator.done():
                 self.operator.set_result(a)
@@ -716,30 +771,48 @@ class LineController:
             await self.reset_estop()
 
     async def emergency_stop(self, source, button_id, message):
-        """비상정지: 회차 중단 → arm1·mega 정지 → STOP_CONFIRMED"""
+        """비상정지: 회차 중단 → arm1·mega 정지 → STOP_CONFIRMED
+        RESUME_ESTOP이면 벨트 위 퍽 기록과 다루던 퍽을 남겨 두고, reset 뒤 작업자가 재개하면 이어서 진행"""
+        active = bool(self.cycle and not self.cycle.done()) and self.run_id is not None
+        prev_mode = self.mode
         if self.cycle and not self.cycle.done():
             self.cycle.cancel()
+        keep = RESUME_ESTOP and (self.resume_ready or (active and prev_mode in ("running", "paused", "draining")))
+        self.resume_ready = False
         already = self.mode == "estop"
         self.mode = "estop"
         self.estop_source = self.estop_source or source
         self.estop_button = self.estop_button or button_id
-        await self.set_step("estop", "비상정지 — 버튼 복귀 후 reset으로 해제")
+        if self.resume_ctx and self.resume_ctx.get("cancel_pending"):
+            await self.set_step("resume_blocked", "재개 취소 중 비상정지 — 현장 확인 후 [회차 종료]로 취소를 마치세요")
+        elif not (already and self.step == "resume_blocked"):
+            await self.set_step("estop", "비상정지 — 버튼 복귀 후 reset으로 해제")
         await self.event("ERROR", message)
         if already:
             return
         if self.arm_active or self.arm_holding:
             act, bid = self.arm_active or ("hold", self.arm_holding)
             ko = {"pick": "집는 중", "place": "놓는 중", "hold": "들고 대기 중"}[act]
-            self.estop_note = f"로봇팔 1이 #{bid} 퍽을 {ko}에 멈춤 — 손에 쥔 퍽을 빼 주세요"
+            self.estop_note = (f"로봇팔 1이 #{bid} 퍽을 {ko}에 멈춤 — 재개하면 이어서 진행" if keep
+                               else f"로봇팔 1이 #{bid} 퍽을 {ko}에 멈춤 — 손에 쥔 퍽을 빼 주세요")
             await self.event("WARN", self.estop_note)
         self.arm_active = self.arm_holding = None
-        if self.belt:
-            await self.event("WARN", f"벨트 위에 있던 퍽 {[p.bid for p in self.belt]}은 결과 없이 정리됨 (작업자가 회수)")
-            self.belt.clear()
+        if keep:
+            if self.resume_ctx is None:          # 두 번째 비상정지면 처음 저장한 상태를 그대로 둠
+                self.resume_ctx = {"mode": prev_mode}
+                self.resume_draining = prev_mode == "draining"
+            if self.belt:
+                await self.event("WARN", f"벨트 위 퍽 {[p.bid for p in self.belt]}의 기록을 남김 (재개하면 이어서 진행)")
+        else:
+            self.resume_ctx = None
+            self.inflight = None
+            if self.belt:
+                await self.event("WARN", f"벨트 위에 있던 퍽 {[p.bid for p in self.belt]}은 결과 없이 정리됨 (작업자가 회수)")
+                self.belt.clear()
         details = []
         for dev in ("arm1", "mega"):
             try:
-                await self.send(dev, "estop")
+                await self.send(dev, "estop", {"keep": True} if keep and dev == "mega" else None)
                 details.append(f"{dev} 정지 확인")
             except CmdError as e:
                 details.append(f"{dev} 정지 응답 없음 ({e.kind})")
@@ -747,34 +820,170 @@ class LineController:
         await self.publish("event/estop", estop_body(self.run_id, NAME, button_id, source, "STOP_CONFIRMED",
                                                      ", ".join(details)))
 
+    async def start_resumed(self):
+        """reset 뒤 작업자가 재개를 누름 → 저장한 회차 상태에서 이어서 진행"""
+        self.resume_ready = False
+        self.resume_ctx = None
+        self.mode = "running"
+        self.cycle = asyncio.create_task(self.run_cycle(resume=True))
+
+    async def abort_resume(self, reason):
+        """이어가기를 그만둠: 로봇팔 1·Mega의 저장 상태를 버리고 벨트 위 퍽은 결과 없이 정리"""
+        if self.resume_ctx is not None:
+            self.resume_ctx["cancel_pending"] = True
+        self.resume_ready = False
+        self.mode = "estop"
+        await self.set_step("reset", "이어가기 취소 중")
+        holding = False
+        # Mega가 실패하면 집게 동작을 보내지 않아 같은 취소를 안전하게 다시 시도할 수 있다.
+        for dev in ("mega", "arm1"):
+            try:
+                if self.estop_pressed or self.step != "reset":
+                    return
+                res = await self.send(dev, "reset", {"cancel": True})
+                if dev == "arm1" and isinstance(res, dict) and res.get("holding"):
+                    holding = True
+            except CmdError as e:
+                await self.event("ERROR", f"이어가기 취소 실패: {dev} ({e.kind}) — 장치 확인 후 다시")
+                if self.step == "reset":
+                    await self.set_step("resume_blocked",
+                                        "이어가기 취소 실패 — 장치 확인 후 [회차 종료]를 다시 선택하세요")
+                return
+        if self.estop_pressed or self.step != "reset":
+            return
+        self.resume_ready = False
+        self.resume_ctx = None
+        self.resume_draining = False
+        if self.belt:
+            await self.event("WARN", f"벨트 위에 있던 퍽 {[p.bid for p in self.belt]}은 결과 없이 정리됨 (작업자가 회수)")
+            self.belt.clear()
+        self.inflight = None
+        self.arm_stuck = holding
+        self.mode = "idle"
+        self.estop_source = self.estop_button = None
+        self.estop_note = None
+        await self.event("INFO", f"이어가기 취소 ({reason}) — 회차 종료")
+        await self.set_step("idle", "로봇팔 1 집게 열기 대기 — 현장 확인 후 [로봇팔 복구]를 선택하세요." if holding
+                            else "이어가기 취소 — 로봇팔·벨트의 퍽을 치우고 팔레트를 확인한 뒤 시작")
+
     async def reset_estop(self):
+        if self.step in ("reset", "resume_blocked"):
+            return
+        if self.resume_ready and self.mode == "paused":      # 재개 대기 중 reset = 이어가기 취소
+            await self.abort_resume("reset")
+            return
         if self.mode != "estop":
-            if self.arm_stuck:                      # 비상정지가 아니어도, 퍽을 쥔 로봇팔 1의 집게를 여는 reset은 보냄
+            if self.mode == "idle" and self.arm_stuck:
+                if self.estop_pressed:
+                    await self.event("WARN", "로봇팔 복구 거부 — 물리 비상정지 버튼이 아직 눌려 있습니다.")
+                    return
+                await self.set_step("reset", "로봇팔 1 복구 중")
+                if self.mode != "idle" or self.step != "reset" or self.estop_pressed:
+                    return
                 try:
-                    await self.send("arm1", "reset")
-                    self.arm_stuck = False
-                    await self.event("INFO", "로봇팔 1 집게 열림 — 퍽을 빼고 resume으로 다시 시도")
+                    res = await self.send("arm1", "reset", {"cancel": True})
+                    if not isinstance(res, dict) or ("holding" in res and not isinstance(res["holding"], bool)):
+                        raise CmdError("failed", "로봇팔 1 복구 응답 형식 오류")
                 except CmdError as e:
-                    await self.event("ERROR", f"로봇팔 1 reset 실패 ({e.kind}: {e.detail})")
+                    await self.event("ERROR", f"로봇팔 1 복구 실패 ({e.kind}: {e.detail})")
+                    if self.mode == "idle" and self.step == "reset":
+                        await self.set_step("idle", "로봇팔 1 복구 실패 — 장비 상태를 확인하세요.")
+                    return
+                if self.mode == "idle" and self.step == "reset" and not self.estop_pressed:
+                    self.arm_stuck = res.get("holding") is True
+                    message = ("로봇팔 1 집게 열기 대기 — 실제 퍽 유무는 현장에서 확인해야 합니다. "
+                               "집게 주변이 비었는지 확인한 뒤 [로봇팔 복구]를 한 번 더 선택하세요."
+                               if self.arm_stuck else "로봇팔 1 복구 완료 — 현장 상태를 확인한 뒤 시작하세요.")
+                    await self.set_step("idle", message)
             return
         if self.estop_pressed:
             await self.event("WARN", f"해제 거부: 비상정지 버튼이 아직 눌려 있음 {sorted(self.estop_pressed)}")
             return
         await self.set_step("reset", "비상정지 해제 중")
-        for dev in ("arm1", "mega"):
-            try:
-                await self.send(dev, "reset")
-            except CmdError as e:
-                await self.event("ERROR", f"비상정지 해제 실패: {dev} ({e.kind})")
-                await self.set_step("estop", "해제 실패 — 장치 확인 후 다시 reset")
+        ctx = self.resume_ctx if RESUME_ESTOP else None
+        try:
+            if ctx is not None and "arm_reset" in ctx:
+                arm_res = ctx["arm_reset"]
+            else:
+                res = await self.send("arm1", "reset")
+                arm_res = res if isinstance(res, dict) else {}
+                if ctx is not None:
+                    # v27은 placed를 한 번만 반환한다. Mega 실패 시 이 응답을 그대로 사용한다.
+                    ctx["arm_reset"] = arm_res
+        except CmdError as e:
+            await self.set_step("estop", f"로봇팔 1 해제 실패 — 상태 확인 후 다시 reset ({e.detail})")
+            return
+        if self.estop_pressed or self.step != "reset":
+            return
+        resume_value = arm_res.get("resume")
+        resume_shape_ok = (
+            resume_value in ("none", "hold", "place")
+            and isinstance(arm_res.get("holding"), bool)
+            and isinstance(arm_res.get("placed"), bool)
+            and not (arm_res.get("placed") and (arm_res.get("holding") or resume_value != "none"))
+            and not (resume_value in ("hold", "place") and not arm_res.get("holding"))
+        )
+        if ctx is not None and "resume" in arm_res and not resume_shape_ok:
+            ctx.pop("arm_reset", None)
+            await self.event("ERROR", f"로봇팔 1 reset 응답이 v27 형식과 맞지 않음: {arm_res}")
+            await self.set_step("estop", "이어가기 상태 확인 실패 — 자동 재개 금지, 로봇팔 상태를 수동 확인하세요")
+            return
+        if ctx is not None and resume_shape_ok and resume_value == "none" and arm_res["holding"]:
+            await self.set_step("resume_blocked",
+                                "로봇팔 1이 퍽을 쥐고 있으나 이어갈 경로가 없습니다. "
+                                "현장에서 퍽과 집게 상태를 확인한 뒤 [회차 종료]로 취소하세요.")
+            return
+        try:
+            await self.send("mega", "reset", {"keep": True} if ctx is not None and resume_shape_ok else None)
+        except CmdError as e:
+            await self.event("ERROR", f"비상정지 해제 실패: mega ({e.kind}: {e.detail})")
+            if self.step != "reset":
                 return
-        self.arm_stuck = False
+            if ctx is not None and resume_shape_ok and e.detail.startswith("mega reset: resume_unsafe_"):
+                await self.set_step("resume_blocked",
+                                    "Mega에 이어갈 수 없는 공정 상태가 남아 있습니다. "
+                                    "퍽과 장비 상태를 현장에서 확인한 뒤 [회차 종료]로 취소하세요.")
+            else:
+                await self.set_step("estop", f"해제 실패 — Mega 상태 확인 후 다시 reset ({e.detail})")
+            return
+        if self.estop_pressed or self.step != "reset":
+            return
+        if ctx is not None and resume_shape_ok:                # 이어가기: reset만으로 움직이지 않고 작업자의 재개를 기다림
+            self.resume_info = arm_res
+            # watchdog가 estop/paused 동안 p.placed를 계속 미뤄 정지 시간을 제외한다.
+            # 여기서 다시 보정하면 같은 정지 시간이 두 번 빠진다.
+            await self.event("INFO", "비상정지 해제 — 재개 대기 (로봇팔 응답: "
+                             f"resume={arm_res.get('resume')}, holding={arm_res.get('holding')})")
+            await self.publish("event/estop", estop_body(self.run_id, NAME, self.estop_button, self.estop_source or "OTHER",
+                                                         "RESET_CONFIRMED", "이어가기 대기"))
+            if self.estop_pressed or self.step != "reset":
+                return
+            self.resume_ready = True
+            self.estop_source = self.estop_button = None
+            self.mode = "paused"
+            self.resume_event.clear()
+            note = "비상정지 해제 — 장비와 퍽을 확인하고 resume: 이어서 / stop 또는 reset: 취소"
+            if self.estop_note:
+                note = f"{self.estop_note}. {note}"
+                self.estop_note = None
+            await self.set_step("resume_ready", note)
+            return
+        if ctx is not None:                                    # 로봇팔 1이 이어가기를 모름(v26) → 기존 방식으로
+            await self.event("WARN", "로봇팔 1이 이어가기를 지원하지 않음 → 기존 방식 (회차 종료, 벨트 위 퍽은 결과 없이 정리)")
+            if self.belt:
+                await self.event("WARN", f"벨트 위에 있던 퍽 {[p.bid for p in self.belt]}은 결과 없이 정리됨 (작업자가 회수)")
+                self.belt.clear()
+            self.inflight = None
+        self.resume_ctx = None
+        self.arm_stuck = arm_res.get("holding") is True
         await self.event("INFO", "비상정지 해제, 원점 복귀 완료 (회차 종료)")
         await self.publish("event/estop", estop_body(self.run_id, NAME, self.estop_button, self.estop_source or "OTHER",
                                                      "RESET_CONFIRMED", "원점 복귀 완료"))
         self.estop_source = self.estop_button = None
         self.mode = "idle"
         note = "비상정지 해제 — 로봇팔·벨트의 퍽을 치우고 팔레트를 확인한 뒤 시작"
+        if self.arm_stuck:
+            note = "로봇팔 1 집게 상태 확인 필요 — 현장 확인 후 [로봇팔 복구]를 선택하세요."
         if self.estop_note:
             note = f"{self.estop_note}. {note}"
             self.estop_note = None
@@ -864,4 +1073,6 @@ if __name__ == "__main__":
     import sys
     if "--agv" in sys.argv[1:]:          # run_all.py가 가짜 AGV를 켤 때 붙임
         USE_AGV = True
+    if "--estop-resume" in sys.argv[1:]:  # 비상정지 뒤 이어서 진행 (로봇팔 1 v27, Mega 중계 keep 필요)
+        RESUME_ESTOP = True
     run_main(lambda: LineController().run_forever())

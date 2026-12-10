@@ -998,8 +998,8 @@ class Vision:
             elif msg.get("status") in ("failed", "rejected"):
                 self.pick_cmds.pop(msg["cmd_id"], None)
                 cell = self.pick_cells.pop(msg["cmd_id"], None)
-                if cell in self.all_cells and msg.get("error") != "no_puck":
-                    self.pallet.add(cell)        # 못 집은 칸은 다시 시도 (no_puck=빈 칸은 이번 회차에서 뺌, 다음 start에서 6칸 복원)
+                if cell in self.all_cells and msg.get("error") not in ("no_puck", "estop"):
+                    self.pallet.add(cell)        # 못 집은 칸은 다시 시도 (no_puck=빈 칸, estop=이미 집은 칸은 이번 회차에서 뺌 — 이어가면 pick을 다시 보냄, 다음 start에서 6칸 복원)
         elif topic == "server/line":
             self.line_mode = msg.get("mode")
         elif topic == "ui/cmd" and msg.get("action") == "start" and self.line_mode in (None, "idle"):

@@ -286,11 +286,14 @@ class FakeMega:
             await self.reply(cmd_id, "done")
         elif action == "reset":
             await asyncio.sleep(TIME_SEC["reset"] * self.a.speed)
-            self.plans.clear()
-            self.pucks.clear()
             self.estop = False
             self.belt_cmd = False
-            log("원점 복귀, 계획 줄 비움")
+            if prm.get("keep"):
+                log("비상정지 해제, 계획 줄·벨트 위 퍽 유지")
+            else:
+                self.plans.clear()
+                self.pucks.clear()
+                log("원점 복귀, 계획 줄 비움")
             await self.reply(cmd_id, "done")
         else:
             await self.reply(cmd_id, "rejected", error=f"unknown action {action}")
