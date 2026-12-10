@@ -6,7 +6,7 @@ REM  One double-click starts the real-device test and the regular admin app.
 REM
 REM  Opens one titled window per program (tab title / window title):
 REM    DEPAL-WIN SERVER  run_all.py --no-fake --env-port COM5 --estop-resume
-REM                      (broker, central server, controller, env Uno, monitor)
+REM                      (broker, central server, controller, DB writer, env Uno, monitor)
 REM    DEPAL-WIN MEGA    mega_bridge_v3.py --port COM3 --show
 REM    DEPAL-WIN YOLO    ..\yolo\yolo_vision.py --show
 REM    DEPAL-WIN AGV     agv_relay.py --port COM7   (only with the agv option)
@@ -86,7 +86,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-set RUNALL_OPTS=--no-fake --env-port %ENV_PORT% --estop-resume --no-db --no-llm
+set RUNALL_OPTS=--no-fake --env-port %ENV_PORT% --estop-resume --no-llm
 if "%USE_AGV%"=="1" set RUNALL_OPTS=%RUNALL_OPTS% --agv
 echo  [1] SERVER : python run_all.py %RUNALL_OPTS%
 start "DEPAL-WIN SERVER" /D "%SRV%" cmd /k "title DEPAL-WIN SERVER & python run_all.py %RUNALL_OPTS%"
