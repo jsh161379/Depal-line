@@ -226,6 +226,7 @@ class LineController:
         self.arm_active = None                 # 로봇팔 1이 하는 중인 동작 (동작, 퍽 번호) — 비상정지 때 퍽을 든 채인지 알기 위함
         self.arm_holding = None                # 로봇팔 1이 들고 있는 퍽 번호
         self.estop_note = None                 # 비상정지 때 남긴 주의 (해제 뒤 화면 message에 보여 줌)
+        self.arm_stuck = False                 # 로봇팔 1이 퍽을 쥔 채라 pick을 거부 중 (사람이 빼고 reset 해야 풀림)
         self.last_seq = {"yolo": None, "mega": None}
 
     # ---------- 발행 ----------
@@ -376,7 +377,12 @@ class LineController:
             except CmdError as e:
                 self.arm_active = None
                 await self.event("ERROR", f"#{bid} pick 실패 ({e.kind}: {e.detail})")
-                choice = await self.wait_operator("pick 실패 — resume: 다시 시도 / skip: 이 건전지 포기")
+                if "puck_in_gripper" in str(e.detail):     # 로봇팔 1 v26: 퍽을 쥔 채라 거부 → 칸을 쓰지 말고 사람이 풀게 함
+                    self.arm_stuck = True
+                    msg = "로봇팔 1 집게에 퍽이 끼어 있음 — 퍽을 손으로 잡고 reset (집게가 열림) → resume: 다시 시도"
+                else:
+                    msg = "pick 실패 — resume: 다시 시도 / skip: 이 건전지 포기"
+                choice = await self.wait_operator(msg)
                 if choice == "skip":
                     await self.event("WARN", f"#{bid} 집기를 건너뜀 (칸 {cell}, 결과 기록 안 함)")
                     return
@@ -743,6 +749,13 @@ class LineController:
 
     async def reset_estop(self):
         if self.mode != "estop":
+            if self.arm_stuck:                      # 비상정지가 아니어도, 퍽을 쥔 로봇팔 1의 집게를 여는 reset은 보냄
+                try:
+                    await self.send("arm1", "reset")
+                    self.arm_stuck = False
+                    await self.event("INFO", "로봇팔 1 집게 열림 — 퍽을 빼고 resume으로 다시 시도")
+                except CmdError as e:
+                    await self.event("ERROR", f"로봇팔 1 reset 실패 ({e.kind}: {e.detail})")
             return
         if self.estop_pressed:
             await self.event("WARN", f"해제 거부: 비상정지 버튼이 아직 눌려 있음 {sorted(self.estop_pressed)}")
@@ -755,6 +768,7 @@ class LineController:
                 await self.event("ERROR", f"비상정지 해제 실패: {dev} ({e.kind})")
                 await self.set_step("estop", "해제 실패 — 장치 확인 후 다시 reset")
                 return
+        self.arm_stuck = False
         await self.event("INFO", "비상정지 해제, 원점 복귀 완료 (회차 종료)")
         await self.publish("event/estop", estop_body(self.run_id, NAME, self.estop_button, self.estop_source or "OTHER",
                                                      "RESET_CONFIRMED", "원점 복귀 완료"))

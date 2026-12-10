@@ -53,6 +53,7 @@ BROKER_PORT = 1883
 NAME = "mega"
 SERIAL_PORT = "COM5"
 BAUD = 115200
+RELEASE_DEBOUNCE_SEC = 0.1                  # 비상정지 버튼 뗄 때 접점 떨림 걸러내는 시간
 BOOT_WAIT_SEC = 7.0           # 포트를 열면 Mega가 리셋됨 → setup(실린더 올림 4초 등)이 끝날 때까지
 POLL_SILENT_SEC = 2.0         # 이만큼 아무 줄도 없으면 "i"를 보내 살아 있는지 확인
 SERIAL_ALIVE_SEC = 8.0        # 이만큼 아무 줄도 없으면 serial offline
@@ -193,6 +194,12 @@ class Bridge:
             self.flag_for = p["no"]
             log(f"#{p['no']} 계획 {p['act']}/{p['to']} → Mega '{cmd}'")
 
+    async def _release_later(self):
+        """버튼 복귀는 0.1초 안 눌림이 없을 때만 알림 (누름은 지연 없이 바로)"""
+        await asyncio.sleep(RELEASE_DEBOUNCE_SEC)
+        await self.pub("event/estop", estop_body(self.run_id, NAME, "estop_1", "PHYSICAL_BUTTON", "BUTTON_RELEASED"))
+        log("비상정지 버튼 복귀")
+
     # ---------- Mega 로그 한 줄 ----------
     async def on_line(self, line: str):
         if RE_BOOT.match(line):
@@ -204,12 +211,20 @@ class Bridge:
             return
         if line.startswith("비상정지!"):
             self.stopping = True
+            pend = getattr(self, "release_task", None)
+            if pend and not pend.done():           # 뗄 때 접점 떨림: 복귀를 알리기 전에 다시 눌림 → 계속 눌린 것으로 봄
+                pend.cancel()
+                self.release_task = None
+                log("비상정지 버튼 접점 떨림 무시")
+                return
             await self.pub("event/estop", estop_body(self.run_id, NAME, "estop_1", "PHYSICAL_BUTTON", "BUTTON_PRESSED"))
             log("비상정지 버튼 눌림")
             return
         if line.startswith("버튼 풀림"):
-            await self.pub("event/estop", estop_body(self.run_id, NAME, "estop_1", "PHYSICAL_BUTTON", "BUTTON_RELEASED"))
-            log("비상정지 버튼 복귀")
+            old = getattr(self, "release_task", None)
+            if old and not old.done():
+                old.cancel()
+            self.release_task = asyncio.get_running_loop().create_task(self._release_later())
             return
         if self.stopping:
             return
